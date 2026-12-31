@@ -4,6 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Nerve playground</title>
+<meta name="claude:search" content="A browser playground for Nerve, a small Python-style programming language where functions declare the services they touch. Write code in a dark code editor, then run it, run its tests or check it, and read the output beside it. Like an online code sandbox or REPL, with built-in example programs.">
 <meta name="description" content="Try Nerve in your browser: a small language where every function says what it touches.">
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%230e110f'/%3E%3Cpath d='M7 22 L12 10 L16 19 L20 13 L25 22' fill='none' stroke='%23d4f25c' stroke-width='2.6' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E">
 <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/@fontsource/jetbrains-mono@5.0.20/400.css">
@@ -30,6 +31,7 @@
     --mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
     --sans: "Space Grotesk", system-ui, -apple-system, "Segoe UI", sans-serif;
   }
+  :root { color-scheme: dark; }
   * { box-sizing: border-box; }
   html, body { margin: 0; height: 100%; background: var(--bg); color: var(--ink); }
   body { font-family: var(--sans); display: flex; flex-direction: column; min-height: 100vh; }
