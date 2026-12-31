@@ -117,3 +117,61 @@ test "p" for n in ints(0, 9):
 		}
 	}
 }
+
+const mailerSvc = `
+service Mailer:
+    def send(to: str) fails Bounced
+`
+
+func TestUserServicesGood(t *testing.T) {
+	src := mailerSvc + `
+layer FakeMailer for Mailer:
+    sent = []
+    def send(to) fails Bounced:
+        sent.push(to)
+
+layer DiskMailer(path: str) for Mailer needs Fs:
+    def send(to):
+        Fs.append_text(path, to) ?? nil
+
+def notify(to: str) needs Mailer:
+    Mailer.send(to) ?? nil
+
+test "fake":
+    provide FakeMailer as m:
+        notify("a@b")
+        assert len(m.sent) == 1
+
+test "disk":
+    provide MemFs, DiskMailer("out.txt"):
+        notify("a@b")
+
+provide MemFs, DiskMailer("out.txt"):
+    notify("x@y")
+`
+	if got := problems(t, src); got != "" {
+		t.Errorf("unexpected problems:\n%s", got)
+	}
+}
+
+func TestUserServicesBad(t *testing.T) {
+	cases := map[string]string{
+		mailerSvc + "layer L for Mailer:\n    pass\n":                                                                           "doesn't implement Mailer.send",
+		mailerSvc + "layer L for Mailer:\n    def send(a, b):\n        pass\n":                                                  "takes 1 parameter in the service, but 2 here",
+		mailerSvc + "layer L for Mailer:\n    def send(a) fails Boom:\n        fail Boom\n":                                     "Mailer.send doesn't list it",
+		mailerSvc + "layer L for Mailer:\n    def send(a):\n        Clock.now()\n":                                              "send() uses Clock",
+		mailerSvc + "layer L for Mailer needs Fs:\n    def send(a):\n        pass\ntest \"t\":\n    provide L:\n        pass\n": "L needs Fs, but nothing provides Fs here",
+		mailerSvc + "def f():\n    Mailer.send(\"a\") ?? nil\n":                                                                 "f() uses Mailer",
+		mailerSvc + "Mailer.send(\"a\") ?? nil\n":                                                                               "Mailer isn't provided here",
+		mailerSvc + "layer L for Mailer:\n    def send(a):\n        pass\nx = Mailer.send(\"a\")\n":                             "can fail with Bounced",
+		"layer L for Nope:\n    pass\n":                                                                                         "no service with that name",
+		"layer L for Fs:\n    pass\n":                                                                                           "Fs is a built-in service",
+		"service Fs:\n    def x()\n":                                                                                            "built-in service; pick another name",
+		"test \"t\":\n    provide MemFs as fs:\n        pass\n":                                                                 "only your own layers can be named",
+	}
+	for src, want := range cases {
+		if got := problems(t, src); !strings.Contains(got, want) {
+			t.Errorf("for:\n%s\ngot:  %q\nwant: %q", src, got, want)
+		}
+	}
+}

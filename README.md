@@ -21,7 +21,8 @@ test "reads the page size from a file":
 
 In most languages any function can quietly read files, call the network or check the time. That makes code hard to test and hard to trust, especially code written fast or written by an AI. Nerve makes those effects visible:
 
-- **`needs`**: a function lists the services it uses (`Fs`, `Clock`, `Random`, `Env`). Calling a function that needs `Fs` from one that doesn't declare it is a check error.
+- **`needs`**: a function lists the services it uses (`Fs`, `Clock`, `Random`, `Env`, or your own). Calling a function that needs `Fs` from one that doesn't declare it is a check error.
+- **Your own services**: declare `service Mailer:` with its operations, write a real `layer` and a fake one, and swap them in tests.
 - **`provide`**: swap in a different implementation (a layer) for a block of code: `MemFs`, `FixedClock(1000)`, `SeededRandom(42)`, `FakeEnv({...})`.
 - **Hermetic tests**: a test starts with no services at all. If it touches `Fs` without a `provide`, Nerve stops and tells you which layer to use.
 - **`fails`**: a function lists the errors it can fail with. Callers must handle them with `?` (pass it up), `??` (use a fallback) or `try` (look at the error).
@@ -110,6 +111,41 @@ test "a token expires after its ttl":
         assert is_expired(created, 500)
 ```
 
+### Your own services
+
+A service lists operations without code. A layer implements them. A layer can hold state, take arguments, and need other services itself.
+
+```python
+service Mailer:
+    def send(to: str, text: str) fails Bounced
+
+# the real one writes to an outbox file, so it needs Fs
+layer FileMailer for Mailer needs Fs:
+    def send(to, text) fails Bounced:
+        if not to.contains("@"):
+            fail Bounced("bad address {to}")
+        Fs.append_text("outbox.txt", "to: {to}\n{text}\n\n") ?? nil
+
+# the fake one remembers what it sent; every provide gets a fresh one
+layer FakeMailer for Mailer:
+    sent = []
+    def send(to, text) fails Bounced:
+        sent.push(to)
+
+def send_welcome(email: str) needs Mailer:
+    Mailer.send(email, "Welcome!") ?? nil
+
+test "welcome mail is sent":
+    provide FakeMailer as mail:          # `as` lets the test look inside the layer
+        send_welcome("ada@example.com")
+        assert mail.sent == ["ada@example.com"]
+
+provide MemFs, FileMailer:               # FileMailer needs Fs, so this provide gives it one
+    send_welcome("grace@example.com")
+```
+
+The checker makes sure every layer implements every operation with the right parameters, that a layer only fails with errors its service lists, and that whatever a layer needs is provided next to it. See `examples/services.nrv` for a layer that takes arguments.
+
 ### Errors
 
 ```python
@@ -190,8 +226,9 @@ Nerve is written in Go with no dependencies.
 |---|---|---|
 | Lexer | `internal/lexer` | Turns text into tokens, tracking indentation to emit `indent` and `dedent` |
 | Parser | `internal/parser` | Recursive descent with precedence climbing, builds the syntax tree |
-| Checker | `internal/check` | Verifies `needs`, `fails`, names and placement before anything runs |
+| Checker | `internal/check` | Verifies `needs`, `fails`, layers, names and placement before anything runs |
 | Interpreter | `internal/interp` | Walks the tree; services are looked up in a stack of `provide` frames |
+| Property tests | `internal/interp/property.go` | Generators, the run loop and shrinking |
 | Diagnostics | `internal/diag` | Prints errors with the source line and a caret |
 
 ## Status

@@ -1,0 +1,64 @@
+# Declare your own services. A service lists operations; a layer implements them.
+# Real code uses the real layer; tests provide a fake one.
+#
+#   nerve run examples/services.nrv
+#   nerve test examples/services.nrv
+
+service Mailer:
+    def send(to: str, text: str) fails Bounced
+
+service Users:
+    def email_of(id: int) -> str fails NoSuchUser
+
+# The real mailer writes to an outbox file, so it needs Fs itself.
+layer FileMailer for Mailer needs Fs:
+    def send(to, text) fails Bounced:
+        if not to.contains("@"):
+            fail Bounced("bad address {to}")
+        Fs.append_text("outbox.txt", "to: {to}\n{text}\n\n") ?? nil
+
+# A fake mailer remembers what it sent. A fresh one is made for every provide.
+layer FakeMailer for Mailer:
+    sent = []
+    def send(to, text) fails Bounced:
+        if not to.contains("@"):
+            fail Bounced("bad address {to}")
+        sent.push({"to": to, "text": text})
+
+# A layer can take arguments, like FixedUsers({1: "ada@example.com"}).
+layer FixedUsers(emails: map) for Users:
+    def email_of(id) -> str fails NoSuchUser:
+        return emails.get(id) ?? fail_no_user(id)?
+
+def fail_no_user(id: int) -> str fails NoSuchUser:
+    fail NoSuchUser("no user with id {id}")
+
+# The function says exactly what it touches: Users and Mailer, nothing else.
+def send_welcome(id: int) -> bool needs Users, Mailer:
+    email = Users.email_of(id) ?? ""
+    if email == "":
+        return false
+    Mailer.send(email, "Welcome to Nerve!") ?? nil
+    return true
+
+provide MemFs, FileMailer, FixedUsers({1: "ada@example.com", 2: "grace@example.com"}):
+    print("sent to user 1:", send_welcome(1))
+    print("sent to user 9:", send_welcome(9))
+    print(Fs.read_text("outbox.txt") ?? "outbox empty")
+
+# `provide FakeMailer as mail:` names the layer, so the test can look inside it.
+test "welcome mail goes to the user's address":
+    provide FakeMailer as mail, FixedUsers({1: "ada@example.com"}):
+        assert send_welcome(1)
+        assert len(mail.sent) == 1
+        assert mail.sent[0]["to"] == "ada@example.com"
+
+test "unknown users get no mail":
+    provide FakeMailer as mail, FixedUsers({}):
+        assert send_welcome(42) == false
+        assert len(mail.sent) == 0
+
+test "bad addresses bounce":
+    provide FakeMailer:
+        r = try Mailer.send("not-an-address", "hi")
+        assert r.name == "Bounced"

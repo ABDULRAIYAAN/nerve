@@ -30,9 +30,29 @@ var Builtins = []string{
 }
 
 type checker struct {
-	defs  map[string]*ast.Def
-	names map[string]bool
-	errs  []*diag.Error
+	defs   map[string]*ast.Def
+	names  map[string]bool
+	svcs   map[string]*svcInfo   // built-in and user services
+	layers map[string]*layerInfo // built-in and user layers
+	errs   []*diag.Error
+}
+
+type svcInfo struct {
+	methods map[string]methodInfo
+	layers  []string
+	user    *ast.Service
+}
+
+type methodInfo struct {
+	arity int // -1 means any number
+	fails []string
+}
+
+type layerInfo struct {
+	service string
+	arity   int
+	needs   []string
+	user    *ast.Layer
 }
 
 // scope is what the code being checked is allowed to do.
@@ -46,18 +66,27 @@ type scope struct {
 
 // Check returns every problem found in prog, in source order.
 func Check(prog *ast.Program) []*diag.Error {
-	c := &checker{defs: map[string]*ast.Def{}, names: map[string]bool{}}
+	c := &checker{defs: map[string]*ast.Def{}, names: map[string]bool{}, svcs: map[string]*svcInfo{}, layers: map[string]*layerInfo{}}
 	for _, b := range Builtins {
 		c.names[b] = true
 	}
-	for n := range services.All {
+	for n, svc := range services.All {
+		info := &svcInfo{methods: map[string]methodInfo{}, layers: svc.Layers}
+		for mn, m := range svc.Methods {
+			info.methods[mn] = methodInfo{arity: m.Arity, fails: m.Fails}
+		}
+		c.svcs[n] = info
 		c.names[n] = true
 	}
-	for n := range services.Layers {
+	for n, l := range services.Layers {
+		c.layers[n] = &layerInfo{service: l.Service, arity: l.Arity}
 		c.names[n] = true
 	}
 	c.collect(prog.Stmts)
+	c.collectServices(prog.Stmts)
 
+	// The top level of a program may use every built-in service; `nerve run`
+	// provides the real ones. User services must be provided explicitly.
 	all := map[string]bool{}
 	for n := range services.All {
 		all[n] = true
@@ -73,6 +102,45 @@ func Check(prog *ast.Program) []*diag.Error {
 
 func (c *checker) errorf(at token.Pos, format string, args ...any) {
 	c.errs = append(c.errs, diag.New("check error", at, format, args...))
+}
+
+// collectServices registers the file's own services and layers.
+func (c *checker) collectServices(stmts []ast.Stmt) {
+	for _, s := range stmts {
+		if sv, ok := s.(*ast.Service); ok {
+			if _, builtin := services.All[sv.Name]; builtin {
+				c.errorf(sv.At, "%s is a built-in service; pick another name", sv.Name)
+				continue
+			}
+			if _, dup := c.svcs[sv.Name]; dup {
+				c.errorf(sv.At, "service %s is declared twice", sv.Name)
+				continue
+			}
+			info := &svcInfo{methods: map[string]methodInfo{}, user: sv}
+			for _, m := range sv.Methods {
+				info.methods[m.Name] = methodInfo{arity: len(m.Params), fails: m.Fails}
+			}
+			c.svcs[sv.Name] = info
+			c.names[sv.Name] = true
+		}
+	}
+	for _, s := range stmts {
+		if l, ok := s.(*ast.Layer); ok {
+			if _, builtin := services.Layers[l.Name]; builtin {
+				c.errorf(l.At, "%s is a built-in layer; pick another name", l.Name)
+				continue
+			}
+			if _, dup := c.layers[l.Name]; dup {
+				c.errorf(l.At, "layer %s is declared twice", l.Name)
+				continue
+			}
+			c.layers[l.Name] = &layerInfo{service: l.Service, arity: len(l.Params), needs: l.Needs, user: l}
+			c.names[l.Name] = true
+			if info, ok := c.svcs[l.Service]; ok {
+				info.layers = append(info.layers, l.Name)
+			}
+		}
+	}
 }
 
 // collect finds every function and every name that is ever assigned.
@@ -107,7 +175,36 @@ func (c *checker) collect(stmts []ast.Stmt) {
 			}
 			c.collect(s.Body)
 		case *ast.Provide:
+			for _, n := range s.Names {
+				if n != "" {
+					c.names[n] = true
+				}
+			}
 			c.collect(s.Body)
+		case *ast.Layer:
+			for _, p := range s.Params {
+				c.names[p.Name] = true
+			}
+			for _, inner := range s.Body {
+				switch x := inner.(type) {
+				case *ast.Def:
+					c.names[x.Name] = true
+					for _, p := range x.Params {
+						c.names[p.Name] = true
+					}
+					c.collect(x.Body)
+				case *ast.Assign:
+					if id, ok := x.Target.(*ast.Ident); ok {
+						c.names[id.Name] = true
+					}
+				}
+			}
+		case *ast.Service:
+			for _, m := range s.Methods {
+				for _, p := range m.Params {
+					c.names[p.Name] = true
+				}
+			}
 		}
 	}
 }
@@ -185,35 +282,132 @@ func (c *checker) stmt(s ast.Stmt, sc *scope) {
 	case *ast.Provide:
 		inner := *sc
 		inner.allowed = copySet(sc.allowed)
+		type needCheck struct {
+			at    token.Pos
+			layer string
+			needs []string
+		}
+		var checks []needCheck
 		for _, l := range s.Layers {
 			name := layerName(l)
-			info, ok := services.Layers[name]
+			info, ok := c.layers[name]
 			if !ok {
-				c.errorf(l.Pos(), "'%s' isn't a layer. Layers are: %s", name, strings.Join(sortedKeys(services.Layers), ", "))
+				c.errorf(l.Pos(), "'%s' isn't a layer. Layers are: %s", name, strings.Join(sortedKeys(c.layers), ", "))
 				continue
+			}
+			if len(info.needs) > 0 {
+				checks = append(checks, needCheck{l.Pos(), name, info.needs})
+			}
+			if i := indexOf(s.Layers, l); i < len(s.Names) && s.Names[i] != "" && info.user == nil {
+				c.errorf(l.Pos(), "only your own layers can be named with `as`; %s is built in and has nothing to look at", name)
 			}
 			if call, ok := l.(*ast.Call); ok {
 				for _, a := range call.Args {
 					c.expr(a, sc, false)
 				}
-				if len(call.Args) != info.Arity {
-					c.errorf(l.Pos(), "%s takes %d argument%s", name, info.Arity, plural(info.Arity))
+				if len(call.Args) != info.arity {
+					c.errorf(l.Pos(), "%s takes %d argument%s", name, info.arity, plural(info.arity))
 				}
-			} else if info.Arity > 0 {
-				c.errorf(l.Pos(), "%s needs %d argument%s, like %s", name, info.Arity, plural(info.Arity), layerExample(name))
+			} else if info.arity > 0 {
+				c.errorf(l.Pos(), "%s needs %d argument%s, like %s", name, info.arity, plural(info.arity), layerExample(name))
 			}
-			inner.allowed[info.Service] = true
+			inner.allowed[info.service] = true
+		}
+		// A layer's own needs must be met by the code around the provide,
+		// or by another layer in the same provide.
+		for _, ch := range checks {
+			for _, n := range ch.needs {
+				if !inner.allowed[n] {
+					c.errorf(ch.at, "%s needs %s, but nothing provides %s here. Add a layer for it to this provide, like `provide %s, %s:`",
+						ch.layer, n, n, c.exampleLayer(n), ch.layer)
+				}
+			}
 		}
 		c.stmts(s.Body, &inner)
+	case *ast.Service:
+		if !sc.topLevel {
+			c.errorf(s.At, "services must be declared at the top level of a file")
+		}
+	case *ast.Layer:
+		if !sc.topLevel {
+			c.errorf(s.At, "layers must be declared at the top level of a file")
+		}
+		c.layer(s)
 	case *ast.Pass:
 	}
+}
+
+func (c *checker) layer(l *ast.Layer) {
+	svc, ok := c.svcs[l.Service]
+	if !ok {
+		c.errorf(l.At, "layer %s is for '%s', but there's no service with that name. Declare it with `service %s:`", l.Name, l.Service, l.Service)
+		return
+	}
+	if svc.user == nil {
+		c.errorf(l.At, "%s is a built-in service; you can only write layers for your own services (use %s)", l.Service, strings.Join(svc.layers, " or "))
+		return
+	}
+	allowed := map[string]bool{}
+	for _, n := range l.Needs {
+		if _, ok := c.svcs[n]; !ok {
+			c.errorf(l.At, "layer %s needs '%s', which isn't a service", l.Name, n)
+			continue
+		}
+		if n == l.Service {
+			c.errorf(l.At, "layer %s can't need the service it implements", l.Name)
+			continue
+		}
+		allowed[n] = true
+	}
+	impl := map[string]*ast.Def{}
+	for _, st := range l.Body {
+		switch x := st.(type) {
+		case *ast.Def:
+			impl[x.Name] = x
+			if len(x.Needs) > 0 {
+				c.errorf(x.At, "a layer's methods share the layer's needs; put `needs %s` on the layer line instead", strings.Join(x.Needs, ", "))
+			}
+			c.stmts(x.Body, &scope{fn: x, allowed: allowed})
+		case *ast.Assign, *ast.ExprStmt, *ast.Pass:
+			c.stmt(st, &scope{allowed: allowed})
+		default:
+			c.errorf(st.Pos(), "a layer body holds only variables and `def` methods")
+		}
+	}
+	for _, m := range svc.user.Methods {
+		d, ok := impl[m.Name]
+		if !ok {
+			c.errorf(l.At, "layer %s doesn't implement %s.%s. Add `def %s(...)` to it", l.Name, l.Service, m.Name, m.Name)
+			continue
+		}
+		if len(d.Params) != len(m.Params) {
+			c.errorf(d.At, "%s.%s takes %d parameter%s in the service, but %d here", l.Service, m.Name, len(m.Params), plural(len(m.Params)), len(d.Params))
+		}
+		for _, f := range d.Fails {
+			if !contains(m.Fails, f) {
+				c.errorf(d.At, "%s can fail with %s here, but %s.%s doesn't list it. Add `fails %s` to the service's %s", d.Name, f, l.Service, m.Name, f, m.Name)
+			}
+		}
+	}
+}
+
+// exampleLayer suggests a layer that provides svc.
+func (c *checker) exampleLayer(svc string) string {
+	info, ok := c.svcs[svc]
+	if !ok || len(info.layers) == 0 {
+		return "<a layer for " + svc + ">"
+	}
+	if info.user == nil {
+		return layerExample(info.layers[len(info.layers)-1])
+	}
+	return info.layers[0]
 }
 
 func (c *checker) def(d *ast.Def, outer *scope) {
 	allowed := map[string]bool{}
 	for _, n := range d.Needs {
-		if _, ok := services.All[n]; !ok {
-			c.errorf(d.At, "%s() needs '%s', which isn't a service. Services are: %s", d.Name, n, strings.Join(sortedKeys(services.All), ", "))
+		if _, ok := c.svcs[n]; !ok {
+			c.errorf(d.At, "%s() needs '%s', which isn't a service. Services are: %s", d.Name, n, strings.Join(sortedKeys(c.svcs), ", "))
 			continue
 		}
 		allowed[n] = true
@@ -271,9 +465,9 @@ func (c *checker) expr(e ast.Expr, sc *scope, returned bool) {
 	case *ast.Attr:
 		c.expr(e.X, sc, false)
 		if id, ok := e.X.(*ast.Ident); ok {
-			if svc, ok := services.All[id.Name]; ok {
-				if _, ok := svc.Methods[e.Name]; !ok {
-					c.errorf(e.At, "%s has no operation '%s'. It has: %s", id.Name, e.Name, strings.Join(sortedKeys(svc.Methods), ", "))
+			if svc, ok := c.svcs[id.Name]; ok {
+				if _, ok := svc.methods[e.Name]; !ok {
+					c.errorf(e.At, "%s has no operation '%s'. It has: %s", id.Name, e.Name, strings.Join(sortedKeys(svc.methods), ", "))
 				}
 			}
 		}
@@ -361,8 +555,8 @@ func (c *checker) callFails(e *ast.Call) []string {
 		return services.BuiltinFails[fn.Name]
 	case *ast.Attr:
 		if id, ok := fn.X.(*ast.Ident); ok {
-			if svc, ok := services.All[id.Name]; ok {
-				return svc.Methods[fn.Name].Fails
+			if svc, ok := c.svcs[id.Name]; ok {
+				return svc.methods[fn.Name].fails
 			}
 		}
 	}
@@ -393,7 +587,7 @@ func (c *checker) ident(e *ast.Ident, sc *scope) {
 		c.errorf(e.At, "%s", msg)
 		return
 	}
-	if _, ok := services.All[e.Name]; ok {
+	if _, ok := c.svcs[e.Name]; ok {
 		c.requireService(e.Name, e.At, sc, e.Name)
 		return
 	}
@@ -408,17 +602,19 @@ func (c *checker) requireService(svc string, at token.Pos, sc *scope, via string
 	if sc.allowed[svc] {
 		return
 	}
-	layers := services.All[svc].Layers
-	fake := layers[len(layers)-1]
+	info := c.svcs[svc]
+	example := c.exampleLayer(svc)
 	switch {
 	case sc.inTest:
 		if via == svc {
 			c.errorf(at, "this test uses %s, but no layer for it is provided. Wrap the code in `provide %s:` (layers for %s: %s)",
-				svc, layerExample(fake), svc, strings.Join(layers, ", "))
+				svc, example, svc, strings.Join(info.layers, ", "))
 		} else {
 			c.errorf(at, "%s needs %s, but this test doesn't provide it. Wrap the code in `provide %s:`",
-				via, svc, layerExample(fake))
+				via, svc, example)
 		}
+	case sc.fn == nil && info.user != nil:
+		c.errorf(at, "%s isn't provided here. Wrap the code in `provide %s:`", svc, example)
 	case sc.fn != nil:
 		if via == svc {
 			c.errorf(at, "%s() uses %s, but its signature doesn't say so. Add `needs %s` after the parameters",
@@ -488,6 +684,15 @@ func distance(a, b string) int {
 		prev = cur
 	}
 	return prev[len(rb)]
+}
+
+func indexOf(list []ast.Expr, e ast.Expr) int {
+	for i, x := range list {
+		if x == e {
+			return i
+		}
+	}
+	return len(list)
 }
 
 func contains(list []string, s string) bool {

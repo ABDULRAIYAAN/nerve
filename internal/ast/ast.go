@@ -285,7 +285,8 @@ type Assert struct {
 //	    ...
 type Provide struct {
 	At     token.Pos
-	Layers []Expr // each an Ident or a Call like FixedClock(1000)
+	Layers []Expr   // each an Ident or a Call like FixedClock(1000)
+	Names  []string // `provide FakeMailer as mail:` names the layer; "" if not named
 	Body   []Stmt
 }
 
@@ -355,3 +356,34 @@ func (*Pass) stmtNode()     {}
 func (*Def) stmtNode()      {}
 func (*Test) stmtNode()     {}
 func (*Assert) stmtNode()   {}
+
+// Service declares a service of your own: a set of operations, without code.
+//
+//	service Mailer:
+//	    def send(to: str, text: str) fails Bounced
+type Service struct {
+	At      token.Pos
+	Name    string
+	Methods []*Def // signatures only, Body is nil
+}
+
+// Layer implements a service. Its body can hold variables (state that lives
+// as long as one `provide`) and the service's methods.
+//
+//	layer FakeMailer for Mailer:
+//	    sent = []
+//	    def send(to, text):
+//	        sent.push(to)
+type Layer struct {
+	At      token.Pos
+	Name    string
+	Params  []Param // for layers used like FixedUsers({...})
+	Service string
+	Needs   []string // services the layer's methods may use
+	Body    []Stmt
+}
+
+func (s *Service) Pos() token.Pos { return s.At }
+func (s *Layer) Pos() token.Pos   { return s.At }
+func (*Service) stmtNode()        {}
+func (*Layer) stmtNode()          {}

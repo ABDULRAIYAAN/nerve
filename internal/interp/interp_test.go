@@ -188,3 +188,49 @@ func TestBuiltinListMatchesChecker(t *testing.T) {
 		t.Errorf("interpreter defines %q but check.Builtins doesn't list it", name)
 	}
 }
+
+func TestUserServicesRun(t *testing.T) {
+	src := `
+service Counter:
+    def bump() -> int
+    def total() -> int
+
+layer MemCounter(start: int) for Counter:
+    box = {"n": start}
+    def bump() -> int:
+        box["n"] = box["n"] + 1
+        return box["n"]
+    def total() -> int:
+        return box["n"]
+
+def bump_twice() -> int needs Counter:
+    Counter.bump()
+    return Counter.bump()
+
+test "each provide gets a fresh layer":
+    provide MemCounter(10) as c:
+        assert bump_twice() == 12
+        assert c.box["n"] == 12
+    provide MemCounter(0):
+        assert Counter.total() == 0
+
+test "inner provide wins, outer comes back":
+    provide MemCounter(1):
+        provide MemCounter(100):
+            assert Counter.total() == 100
+        assert Counter.total() == 1
+
+test "missing layer":
+    Counter.total()
+`
+	res := runTests(t, src)
+	want := []bool{true, true, false}
+	for i, r := range res {
+		if r.Passed != want[i] {
+			t.Errorf("%q passed=%v want %v (%v)", r.Name, r.Passed, want[i], r.Err)
+		}
+	}
+	if !strings.Contains(res[2].Err.Error(), "Counter isn't provided here") {
+		t.Errorf("got %v", res[2].Err)
+	}
+}

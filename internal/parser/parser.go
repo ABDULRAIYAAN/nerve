@@ -139,6 +139,10 @@ func (p *parser) stmt() (ast.Stmt, error) {
 		return p.testStmt()
 	case token.Provide:
 		return p.provideStmt()
+	case token.Service:
+		return p.serviceStmt()
+	case token.Layer:
+		return p.layerStmt()
 	}
 	s, err := p.simpleStmt()
 	if err != nil {
@@ -272,6 +276,18 @@ func (p *parser) block(context string) ([]ast.Stmt, error) {
 }
 
 func (p *parser) defStmt() (ast.Stmt, error) {
+	d, err := p.defSignature()
+	if err != nil {
+		return nil, err
+	}
+	if d.Body, err = p.block("after the function signature"); err != nil {
+		return nil, err
+	}
+	return d, nil
+}
+
+// defSignature parses `def name(params) -> T needs ... fails ...` without the body.
+func (p *parser) defSignature() (*ast.Def, error) {
 	at := p.next().Pos
 	name, err := p.expect(token.Name, "after 'def' (the function's name)")
 	if err != nil {
@@ -281,28 +297,7 @@ func (p *parser) defStmt() (ast.Stmt, error) {
 	if _, err := p.expect(token.LParen, "after the function name"); err != nil {
 		return nil, err
 	}
-	for !p.at(token.RParen) {
-		pn, err := p.expect(token.Name, "for a parameter name")
-		if err != nil {
-			return nil, err
-		}
-		param := ast.Param{At: pn.Pos, Name: pn.Text}
-		if p.accept(token.Colon) {
-			if param.Type, err = p.typeRef(); err != nil {
-				return nil, err
-			}
-		}
-		for _, prev := range d.Params {
-			if prev.Name == param.Name {
-				return nil, diag.New("syntax error", pn.Pos, "parameter '%s' is listed twice", pn.Text)
-			}
-		}
-		d.Params = append(d.Params, param)
-		if !p.accept(token.Comma) {
-			break
-		}
-	}
-	if _, err := p.expect(token.RParen, "to close the parameter list"); err != nil {
+	if d.Params, err = p.params(); err != nil {
 		return nil, err
 	}
 	if p.accept(token.Arrow) {
@@ -322,10 +317,115 @@ func (p *parser) defStmt() (ast.Stmt, error) {
 			d.Fails = append(d.Fails, list...)
 		}
 	}
-	if d.Body, err = p.block("after the function signature"); err != nil {
+	return d, nil
+}
+
+// params parses a parameter list after '(' up to and including ')'.
+func (p *parser) params() ([]ast.Param, error) {
+	var out []ast.Param
+	for !p.at(token.RParen) {
+		pn, err := p.expect(token.Name, "for a parameter name")
+		if err != nil {
+			return nil, err
+		}
+		param := ast.Param{At: pn.Pos, Name: pn.Text}
+		if p.accept(token.Colon) {
+			if param.Type, err = p.typeRef(); err != nil {
+				return nil, err
+			}
+		}
+		for _, prev := range out {
+			if prev.Name == param.Name {
+				return nil, diag.New("syntax error", pn.Pos, "parameter '%s' is listed twice", pn.Text)
+			}
+		}
+		out = append(out, param)
+		if !p.accept(token.Comma) {
+			break
+		}
+	}
+	if _, err := p.expect(token.RParen, "to close the parameter list"); err != nil {
 		return nil, err
 	}
-	return d, nil
+	return out, nil
+}
+
+func (p *parser) serviceStmt() (ast.Stmt, error) {
+	at := p.next().Pos
+	name, err := p.expect(token.Name, "after 'service' (the service's name)")
+	if err != nil {
+		return nil, err
+	}
+	s := &ast.Service{At: at, Name: name.Text}
+	if _, err := p.expect(token.Colon, "after the service name"); err != nil {
+		return nil, err
+	}
+	if _, err := p.expect(token.Newline, "after the service name (put each operation on its own line below)"); err != nil {
+		return nil, err
+	}
+	if _, err := p.expect(token.Indent, "for the service's operations"); err != nil {
+		return nil, err
+	}
+	for !p.at(token.Dedent) && !p.at(token.EOF) {
+		if p.accept(token.Newline) || p.accept(token.Pass) {
+			continue
+		}
+		if !p.at(token.Def) {
+			return nil, p.errHere("a service only lists operations, like `def send(to: str) fails Bounced`")
+		}
+		d, err := p.defSignature()
+		if err != nil {
+			return nil, err
+		}
+		if p.at(token.Colon) {
+			return nil, p.errHere("service operations have no body; write the code in a layer: `layer Fake%s for %s:`", s.Name, s.Name)
+		}
+		if len(d.Needs) > 0 {
+			return nil, diag.New("syntax error", d.At, "a service operation can't have `needs`; a layer says what it needs: `layer Real%s for %s needs Fs:`", s.Name, s.Name)
+		}
+		for _, m := range s.Methods {
+			if m.Name == d.Name {
+				return nil, diag.New("syntax error", d.At, "operation '%s' is listed twice", d.Name)
+			}
+		}
+		s.Methods = append(s.Methods, d)
+		if err := p.endOfStatement(); err != nil {
+			return nil, err
+		}
+	}
+	p.accept(token.Dedent)
+	return s, nil
+}
+
+func (p *parser) layerStmt() (ast.Stmt, error) {
+	at := p.next().Pos
+	name, err := p.expect(token.Name, "after 'layer' (the layer's name)")
+	if err != nil {
+		return nil, err
+	}
+	l := &ast.Layer{At: at, Name: name.Text}
+	if p.accept(token.LParen) {
+		if l.Params, err = p.params(); err != nil {
+			return nil, err
+		}
+	}
+	if _, err := p.expect(token.For, "after the layer name, like `layer FakeMailer for Mailer:`"); err != nil {
+		return nil, err
+	}
+	svc, err := p.expect(token.Name, "after 'for' (the service this layer implements)")
+	if err != nil {
+		return nil, err
+	}
+	l.Service = svc.Text
+	if p.accept(token.Needs) {
+		if l.Needs, err = p.nameList(token.Needs); err != nil {
+			return nil, err
+		}
+	}
+	if l.Body, err = p.block("after the layer line"); err != nil {
+		return nil, err
+	}
+	return l, nil
 }
 
 func (p *parser) nameList(after token.Kind) ([]string, error) {
@@ -488,6 +588,15 @@ func (p *parser) provideStmt() (ast.Stmt, error) {
 			return nil, diag.New("syntax error", l.Pos(), "provide takes layer names like MemFs or FixedClock(1000)")
 		}
 		s.Layers = append(s.Layers, l)
+		name := ""
+		if p.accept(token.As) {
+			n, err := p.expect(token.Name, "after 'as' (a name for this layer)")
+			if err != nil {
+				return nil, err
+			}
+			name = n.Text
+		}
+		s.Names = append(s.Names, name)
 		if !p.accept(token.Comma) {
 			break
 		}

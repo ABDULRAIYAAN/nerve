@@ -53,6 +53,9 @@ type Interp struct {
 	// Seed and Cases control property tests (`test "x" for n in ints(0, 9):`).
 	Seed  int64
 	Cases int
+
+	userServices map[string]*ast.Service
+	userLayers   map[string]*ast.Layer
 }
 
 // New makes an interpreter that prints to out.
@@ -60,7 +63,7 @@ func New(out io.Writer) *Interp {
 	if out == nil {
 		out = os.Stdout
 	}
-	in := &Interp{Out: out}
+	in := &Interp{Out: out, userServices: map[string]*ast.Service{}, userLayers: map[string]*ast.Layer{}}
 	in.Globals = NewEnv(nil)
 	for name, b := range builtins() {
 		in.Globals.Set(name, b)
@@ -257,6 +260,22 @@ func (in *Interp) exec(s ast.Stmt, env *Env) (ctrl, Value, error) {
 		// Tests are collected and run by RunTests, not when the file runs.
 		return ctrlNone, nil, nil
 
+	case *ast.Service:
+		if _, builtin := services.All[s.Name]; builtin {
+			return ctrlNone, nil, rtErr(s.At, "%s is a built-in service; pick another name", s.Name)
+		}
+		in.userServices[s.Name] = s
+		env.Set(s.Name, &ServiceRef{Name: s.Name})
+		return ctrlNone, nil, nil
+
+	case *ast.Layer:
+		if _, builtin := services.Layers[s.Name]; builtin {
+			return ctrlNone, nil, rtErr(s.At, "%s is a built-in layer; pick another name", s.Name)
+		}
+		in.userLayers[s.Name] = s
+		env.Set(s.Name, &LayerRef{Name: s.Name})
+		return ctrlNone, nil, nil
+
 	case *ast.Assert:
 		return ctrlNone, nil, in.assert(s, env)
 
@@ -273,23 +292,37 @@ func (in *Interp) exec(s ast.Stmt, env *Env) (ctrl, Value, error) {
 
 	case *ast.Provide:
 		frame := &providerFrame{impls: map[string]ServiceImpl{}, parent: in.providers}
-		for _, l := range s.Layers {
+		for li, l := range s.Layers {
 			name, args, err := in.layerArgs(l, env)
 			if err != nil {
 				return ctrlNone, nil, err
 			}
-			info, ok := services.Layers[name]
-			if !ok {
+			var svcName string
+			var impl ServiceImpl
+			if info, ok := services.Layers[name]; ok {
+				svcName = info.Service
+				if impl, err = newLayer(name, args); err != nil {
+					return ctrlNone, nil, rtErr(l.Pos(), "%s", err.Error())
+				}
+			} else if ul, ok := in.userLayers[name]; ok {
+				svcName = ul.Service
+				if impl, err = in.newUserLayer(ul, args, l.Pos()); err != nil {
+					return ctrlNone, nil, err
+				}
+			} else {
 				return ctrlNone, nil, rtErr(l.Pos(), "'%s' isn't a layer", name)
 			}
-			if _, dup := frame.impls[info.Service]; dup {
-				return ctrlNone, nil, rtErr(l.Pos(), "this provide already gives a layer for %s", info.Service)
+			if _, dup := frame.impls[svcName]; dup {
+				return ctrlNone, nil, rtErr(l.Pos(), "this provide already gives a layer for %s", svcName)
 			}
-			impl, err := newLayer(name, args)
-			if err != nil {
-				return ctrlNone, nil, rtErr(l.Pos(), "%s", err.Error())
+			frame.impls[svcName] = impl
+			if li < len(s.Names) && s.Names[li] != "" {
+				ul, ok := impl.(*userLayer)
+				if !ok {
+					return ctrlNone, nil, rtErr(l.Pos(), "only your own layers can be named with `as`; built-in layers have nothing to look at")
+				}
+				env.Set(s.Names[li], &LayerInstance{layer: ul})
 			}
-			frame.impls[info.Service] = impl
 		}
 		saved := in.providers
 		in.providers = frame
@@ -638,7 +671,10 @@ func (in *Interp) attr(x Value, name string, at token.Pos) (Value, error) {
 	}
 	switch o := x.(type) {
 	case *ServiceRef:
-		svc := services.All[o.Name]
+		svc, builtin := services.All[o.Name]
+		if !builtin {
+			return in.userServiceMethod(o.Name, name, at)
+		}
 		m, ok := svc.Methods[name]
 		if !ok {
 			return nil, rtErr(at, "%s has no operation '%s'%s", o.Name, name, suggestService(svc))
@@ -654,6 +690,9 @@ func (in *Interp) attr(x Value, name string, at token.Pos) (Value, error) {
 			}
 			return impl.Call(in, name, at, args)
 		}}, nil
+	}
+	if li, ok := x.(*LayerInstance); ok {
+		return li.field(name, at)
 	}
 	if f := method(x, name); f != nil {
 		return &BoundMethod{Recv: x, Name: name, Fn: f}, nil

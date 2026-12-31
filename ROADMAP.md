@@ -15,10 +15,10 @@ checked off when it has tests and every existing test still passes.
 - [x] Runtime type checks for annotated parameters and return values
 - [x] Property tests: `test "name" for x in ints(0, 1000):` with generators (`ints`, `floats`, `bools`, `strs`, `lists`, `one_of`), shrinking to the smallest failing input, and `--seed` / `--cases` to replay
 - [x] Lambdas: `lambda x: x * 2`, so `xs.map(lambda x: x + 1)` works
+- [x] User-defined services: `service Mailer:` with operation signatures, `layer FakeMailer for Mailer:` implementations with state, arguments and their own `needs`, and `provide FakeMailer as mail:` to look inside a layer in a test
 
 ## Next
 
-- [ ] User-defined services: `service Users:` with method signatures, and `layer FakeUsers for Users:` implementations that `provide` can swap in
 - [ ] Structs: `struct User:` with typed fields, `User(name="Ada", age=36)`, field access and update
 - [ ] `match` on values, error names and struct shapes
 - [ ] Interactive REPL: `nerve` with no file

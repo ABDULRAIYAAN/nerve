@@ -13,3 +13,7 @@ One design choice I changed during the day: `??` first had the lowest precedence
 Then I added property tests. `test "x" for rows in ints(0, 1000):` runs the body with 100 generated inputs and shrinks a failure. My first int shrinker only tried 0, half and x-1, and it got stuck: from 401, both 200 and 400 pass the page-count test, so it stopped at 401. I switched to the QuickCheck approach (x minus the gap, half the gap, a quarter, down to 1) and now it reaches rows = 1 for every seed I tried. For a dedupe bug it shrinks a 14-item list to [0, 1, 0].
 
 Also added lambdas, since property tests are much nicer with `xs.filter(lambda x: x > 2)`.
+
+Last build of the day: services you declare yourself. `service Mailer:` lists operations with their `fails`, and `layer FakeMailer for Mailer:` implements them. A layer can keep state (a list of sent mails), take arguments (`FixedUsers({1: "ada@example.com"})`) and need other services (`layer FileMailer for Mailer needs Fs:`). Every `provide` builds a fresh instance of the layer, so tests never share state. I added `provide FakeMailer as mail:` because without it a test had no way to look at what the fake recorded.
+
+The checker now knows about user services too: a layer must implement every operation with the same number of parameters, may only fail with errors the service lists, and a layer's own needs have to be provided by the code around the `provide` or by another layer in the same `provide`.
