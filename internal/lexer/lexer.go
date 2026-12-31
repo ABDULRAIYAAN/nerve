@@ -294,7 +294,7 @@ func (l *lexer) lexOperator() error {
 		'+': token.Plus, '-': token.Minus, '*': token.Star, '/': token.Slash, '%': token.Percent,
 		'=': token.Assign, '<': token.Lt, '>': token.Gt, '?': token.Question,
 		'(': token.LParen, ')': token.RParen, '[': token.LBracket, ']': token.RBracket,
-		'{': token.LBrace, '}': token.RBrace, ',': token.Comma, ':': token.Colon, '.': token.Dot,
+		'{': token.LBrace, '}': token.RBrace, ',': token.Comma, ':': token.Colon, '.': token.Dot, '|': token.Pipe,
 	}
 	k, ok := oneChar[r]
 	if !ok {

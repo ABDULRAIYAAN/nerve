@@ -175,3 +175,36 @@ func TestUserServicesBad(t *testing.T) {
 		}
 	}
 }
+
+func TestStructChecks(t *testing.T) {
+	base := "struct U:\n    name: str\n    age: int = 0\n"
+	cases := map[string]string{
+		base + "U(nam=\"a\")\n":   "U has no field 'nam'",
+		base + "U()\n":            "U needs a value for 'name'",
+		base + "U(\"a\", 1, 2)\n": "takes at most 2 values",
+		base + "match 1:\n    case U(nme=n):\n        pass\n": "U has no field 'nme'",
+		"match 1:\n    case Shape(x):\n        pass\n":        "'Shape' isn't a struct",
+		"def f(a, b):\n    pass\nf(1)\n":                      "f() takes 2 arguments but got 1",
+		"def f(a, b):\n    pass\nf(a=1, c=2)\n":               "f() has no parameter 'c'",
+		"print(len(x=1))\n":                                   "len() doesn't take named arguments",
+		"def f():\n    struct S:\n        x: int\n":           "structs must be declared at the top level",
+	}
+	for src, want := range cases {
+		if got := problems(t, src); !strings.Contains(got, want) {
+			t.Errorf("for:\n%s\ngot:  %q\nwant: %q", src, got, want)
+		}
+	}
+	good := base + `
+def f(g):
+    return g(1, 2, 3)
+u = U("a", age=3)
+match u:
+    case U(name=n, age=a) if a > 1:
+        print(n)
+    case _:
+        pass
+`
+	if got := problems(t, good); got != "" {
+		t.Errorf("unexpected problems:\n%s", got)
+	}
+}

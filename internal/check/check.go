@@ -30,11 +30,13 @@ var Builtins = []string{
 }
 
 type checker struct {
-	defs   map[string]*ast.Def
-	names  map[string]bool
-	svcs   map[string]*svcInfo   // built-in and user services
-	layers map[string]*layerInfo // built-in and user layers
-	errs   []*diag.Error
+	defs    map[string]*ast.Def
+	names   map[string]bool
+	svcs    map[string]*svcInfo   // built-in and user services
+	layers  map[string]*layerInfo // built-in and user layers
+	structs map[string]*ast.Struct
+	locals  map[string]bool // names that are also parameters or variables somewhere
+	errs    []*diag.Error
 }
 
 type svcInfo struct {
@@ -66,7 +68,7 @@ type scope struct {
 
 // Check returns every problem found in prog, in source order.
 func Check(prog *ast.Program) []*diag.Error {
-	c := &checker{defs: map[string]*ast.Def{}, names: map[string]bool{}, svcs: map[string]*svcInfo{}, layers: map[string]*layerInfo{}}
+	c := &checker{defs: map[string]*ast.Def{}, names: map[string]bool{}, svcs: map[string]*svcInfo{}, layers: map[string]*layerInfo{}, structs: map[string]*ast.Struct{}, locals: map[string]bool{}}
 	for _, b := range Builtins {
 		c.names[b] = true
 	}
@@ -152,14 +154,17 @@ func (c *checker) collect(stmts []ast.Stmt) {
 			c.names[s.Name] = true
 			for _, p := range s.Params {
 				c.names[p.Name] = true
+				c.locals[p.Name] = true
 			}
 			c.collect(s.Body)
 		case *ast.Assign:
 			if id, ok := s.Target.(*ast.Ident); ok {
 				c.names[id.Name] = true
+				c.locals[id.Name] = true
 			}
 		case *ast.For:
 			c.names[s.Var] = true
+			c.locals[s.Var] = true
 			c.collect(s.Body)
 		case *ast.If:
 			c.collect(s.Then)
@@ -205,8 +210,173 @@ func (c *checker) collect(stmts []ast.Stmt) {
 					c.names[p.Name] = true
 				}
 			}
+		case *ast.Struct:
+			if prev, dup := c.structs[s.Name]; dup && prev != s {
+				c.errorf(s.At, "struct %s is declared twice", s.Name)
+			}
+			c.structs[s.Name] = s
+			c.names[s.Name] = true
+		case *ast.Match:
+			for _, mc := range s.Cases {
+				c.patternNames(mc.Pat)
+				c.collect(mc.Body)
+			}
 		}
 	}
+}
+
+func (c *checker) patternNames(p ast.Pattern) {
+	switch p := p.(type) {
+	case *ast.PatBind:
+		c.names[p.Name] = true
+	case *ast.PatStruct:
+		for _, sub := range p.Pos_ {
+			c.patternNames(sub)
+		}
+		for _, k := range p.Kw {
+			c.patternNames(k.Pat)
+		}
+	case *ast.PatOr:
+		for _, a := range p.Alts {
+			c.patternNames(a)
+		}
+	}
+}
+
+// checkPattern makes sure struct patterns name real structs and fields.
+func (c *checker) checkPattern(p ast.Pattern) {
+	switch p := p.(type) {
+	case *ast.PatStruct:
+		st, ok := c.structs[p.Name]
+		if !ok {
+			c.errorf(p.At, "'%s' isn't a struct, so it can't have (...) in a pattern. Write just %s to match an error with that name", p.Name, p.Name)
+			return
+		}
+		if len(p.Pos_) > len(st.Fields) {
+			c.errorf(p.At, "%s has %d field%s but the pattern lists %d", p.Name, len(st.Fields), plural(len(st.Fields)), len(p.Pos_))
+		}
+		for _, k := range p.Kw {
+			if fieldIndex(st, k.Name) < 0 {
+				c.errorf(k.At, "%s has no field '%s' (its fields are: %s)", p.Name, k.Name, fieldNames(st))
+			}
+		}
+		for _, sub := range p.Pos_ {
+			c.checkPattern(sub)
+		}
+		for _, k := range p.Kw {
+			c.checkPattern(k.Pat)
+		}
+	case *ast.PatOr:
+		for _, a := range p.Alts {
+			c.checkPattern(a)
+		}
+	}
+}
+
+func fieldIndex(st *ast.Struct, name string) int {
+	for i, f := range st.Fields {
+		if f.Name == name {
+			return i
+		}
+	}
+	return -1
+}
+
+func fieldNames(st *ast.Struct) string {
+	names := make([]string, len(st.Fields))
+	for i, f := range st.Fields {
+		names[i] = f.Name
+	}
+	return strings.Join(names, ", ")
+}
+
+// checkArgs checks a call's arguments against a struct's fields or a
+// function's parameters, when Nerve knows which one is being called.
+func (c *checker) checkArgs(e *ast.Call) {
+	id, ok := e.Fn.(*ast.Ident)
+	if ok && c.locals[id.Name] {
+		return // the name may hold something else at this point
+	}
+	if !ok {
+		if len(e.Kwargs) > 0 {
+			if _, isAttr := e.Fn.(*ast.Attr); isAttr {
+				c.errorf(e.At, "named arguments like %s=... only work for structs and functions you define", e.Kwargs[0].Name)
+			}
+		}
+		return
+	}
+	var names []string
+	var required []bool
+	what := ""
+	if st, ok := c.structs[id.Name]; ok {
+		what = st.Name
+		for _, f := range st.Fields {
+			names = append(names, f.Name)
+			required = append(required, f.Default == nil)
+		}
+	} else if d, ok := c.defs[id.Name]; ok {
+		if len(e.Kwargs) == 0 {
+			if len(e.Args) != len(d.Params) {
+				c.errorf(e.At, "%s() takes %d argument%s but got %d", d.Name, len(d.Params), plural(len(d.Params)), len(e.Args))
+			}
+			return
+		}
+		what = d.Name + "()"
+		for _, p := range d.Params {
+			names = append(names, p.Name)
+			required = append(required, true)
+		}
+	} else {
+		if len(e.Kwargs) > 0 && isBuiltin(id.Name) {
+			c.errorf(e.At, "%s() doesn't take named arguments", id.Name)
+		}
+		return
+	}
+	if len(e.Args) > len(names) {
+		c.errorf(e.At, "%s takes at most %d value%s but got %d", what, len(names), plural(len(names)), len(e.Args))
+		return
+	}
+	given := make([]bool, len(names))
+	for i := range e.Args {
+		given[i] = true
+	}
+	for _, k := range e.Kwargs {
+		idx := -1
+		for i, n := range names {
+			if n == k.Name {
+				idx = i
+			}
+		}
+		if idx < 0 {
+			c.errorf(k.At, "%s has no %s '%s' (it has: %s)", what, fieldOrParam(what), k.Name, strings.Join(names, ", "))
+			continue
+		}
+		if given[idx] {
+			c.errorf(k.At, "%s gets '%s' twice", what, k.Name)
+		}
+		given[idx] = true
+	}
+	for i, n := range names {
+		if required[i] && !given[i] {
+			c.errorf(e.At, "%s needs a value for '%s'", what, n)
+		}
+	}
+}
+
+func fieldOrParam(what string) string {
+	if strings.HasSuffix(what, "()") {
+		return "parameter"
+	}
+	return "field"
+}
+
+func isBuiltin(name string) bool {
+	for _, b := range Builtins {
+		if b == name {
+			return true
+		}
+	}
+	return false
 }
 
 func (c *checker) stmts(stmts []ast.Stmt, sc *scope) {
@@ -333,6 +503,24 @@ func (c *checker) stmt(s ast.Stmt, sc *scope) {
 			c.errorf(s.At, "layers must be declared at the top level of a file")
 		}
 		c.layer(s)
+	case *ast.Struct:
+		if !sc.topLevel {
+			c.errorf(s.At, "structs must be declared at the top level of a file")
+		}
+		for _, f := range s.Fields {
+			if f.Default != nil {
+				c.expr(f.Default, &scope{allowed: map[string]bool{}}, false)
+			}
+		}
+	case *ast.Match:
+		c.expr(s.Subject, sc, false)
+		for _, mc := range s.Cases {
+			c.checkPattern(mc.Pat)
+			if mc.Guard != nil {
+				c.expr(mc.Guard, sc, false)
+			}
+			c.stmts(mc.Body, sc)
+		}
 	case *ast.Pass:
 	}
 }
@@ -535,6 +723,10 @@ func (c *checker) call(e *ast.Call, sc *scope, how string) {
 		}
 		c.expr(a, sc, false)
 	}
+	for _, k := range e.Kwargs {
+		c.expr(k.Value, sc, false)
+	}
+	c.checkArgs(e)
 	if how != "" {
 		return
 	}

@@ -1,0 +1,72 @@
+# Structs hold named, typed fields. match picks the first case that fits.
+#
+#   nerve run examples/structs.nrv
+#   nerve test examples/structs.nrv
+
+struct Point:
+    x: float
+    y: float
+
+struct User:
+    name: str
+    age: int = 0
+    tags: list = []
+
+def describe(value) -> str:
+    match value:
+        case 0:
+            return "zero"
+        case 1 | 2 | 3:
+            return "a small number"
+        case Point(x=0, y=0):
+            return "the origin"
+        case Point(x, y) if x == y:
+            return "on the diagonal at {x}"
+        case User(name=n, age=a) if a >= 18:
+            return "{n}, an adult"
+        case User(name=n):
+            return "{n}, under 18"
+        case "hello" | "hi":
+            return "a greeting"
+        case NotFound:
+            return "a missing thing"
+        case _:
+            return "something else"
+
+def find(users: list, name: str) -> User fails NotFound:
+    for u in users:
+        if u.name == name:
+            return u
+    fail NotFound("no user called {name}")
+
+ada = User("Ada", 36)
+kid = User(name="Tim")
+ada.tags.push("math")
+kid.age += 1
+
+for v in [0, 2, Point(0, 0), Point(2.5, 2.5), ada, kid, "hi", 99]:
+    print(describe(v))
+
+match try find([ada, kid], "Grace"):
+    case NotFound:
+        print("Grace isn't here")
+    case u:
+        print("found", u.name)
+
+test "defaults are fresh for every value":
+    a = User("A")
+    b = User("B")
+    a.tags.push("x")
+    assert b.tags == []
+
+test "structs compare by their fields":
+    assert Point(1, 2) == Point(x=1, y=2)
+    assert Point(1, 2) != Point(2, 1)
+
+test "match finds errors by name":
+    assert describe(try find([], "x")) == "a missing thing"
+
+test "describe never crashes" for n in ints(-100, 100), s in strs(5):
+    assert describe(n) != ""
+    assert describe(s) != ""
+    assert describe(Point(n, n)) != ""

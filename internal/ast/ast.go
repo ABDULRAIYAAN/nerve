@@ -135,9 +135,17 @@ type Coalesce struct {
 }
 
 type Call struct {
-	At   token.Pos
-	Fn   Expr
-	Args []Expr
+	At     token.Pos
+	Fn     Expr
+	Args   []Expr
+	Kwargs []KwArg // named arguments like User(name="Ada")
+}
+
+// KwArg is a named argument in a call.
+type KwArg struct {
+	At    token.Pos
+	Name  string
+	Value Expr
 }
 
 type Index struct {
@@ -387,3 +395,107 @@ func (s *Service) Pos() token.Pos { return s.At }
 func (s *Layer) Pos() token.Pos   { return s.At }
 func (*Service) stmtNode()        {}
 func (*Layer) stmtNode()          {}
+
+// Struct declares a record type with named, typed fields:
+//
+//	struct User:
+//	    name: str
+//	    age: int = 0
+type Struct struct {
+	At     token.Pos
+	Name   string
+	Fields []Field
+}
+
+// Field is one field of a struct. Default is nil when the field is required.
+type Field struct {
+	At      token.Pos
+	Name    string
+	Type    *TypeRef
+	Default Expr
+}
+
+// Match runs the first case whose pattern fits the value:
+//
+//	match try load(path):
+//	    case NotFound: ...
+//	    case User(age=a) if a >= 18: ...
+//	    case _: ...
+type Match struct {
+	At      token.Pos
+	Subject Expr
+	Cases   []MatchCase
+}
+
+type MatchCase struct {
+	At    token.Pos
+	Pat   Pattern
+	Guard Expr // nil if there's no `if`
+	Body  []Stmt
+}
+
+func (s *Struct) Pos() token.Pos { return s.At }
+func (s *Match) Pos() token.Pos  { return s.At }
+func (*Struct) stmtNode()        {}
+func (*Match) stmtNode()         {}
+
+// Pattern is what a `case` matches against.
+type Pattern interface {
+	Node
+	patNode()
+}
+
+// PatWild is `_`: matches anything, errors included.
+type PatWild struct{ At token.Pos }
+
+// PatBind is a lowercase name: matches any value that isn't an error and binds it.
+type PatBind struct {
+	At   token.Pos
+	Name string
+}
+
+// PatLit is a literal: 0, -1, 2.5, "text", true, false, nil.
+type PatLit struct {
+	At    token.Pos
+	Value Expr
+}
+
+// PatName is a capitalized name: an error with that name (NotFound), or any
+// value of a struct with that name (User).
+type PatName struct {
+	At   token.Pos
+	Name string
+}
+
+// PatStruct is User(p1, p2) or User(name="Ada", age=a).
+type PatStruct struct {
+	At   token.Pos
+	Name string
+	Pos_ []Pattern
+	Kw   []KwPat
+}
+
+type KwPat struct {
+	At   token.Pos
+	Name string
+	Pat  Pattern
+}
+
+// PatOr is p1 | p2 | p3.
+type PatOr struct {
+	At   token.Pos
+	Alts []Pattern
+}
+
+func (p *PatWild) Pos() token.Pos   { return p.At }
+func (p *PatBind) Pos() token.Pos   { return p.At }
+func (p *PatLit) Pos() token.Pos    { return p.At }
+func (p *PatName) Pos() token.Pos   { return p.At }
+func (p *PatStruct) Pos() token.Pos { return p.At }
+func (p *PatOr) Pos() token.Pos     { return p.At }
+func (*PatWild) patNode()           {}
+func (*PatBind) patNode()           {}
+func (*PatLit) patNode()            {}
+func (*PatName) patNode()           {}
+func (*PatStruct) patNode()         {}
+func (*PatOr) patNode()             {}

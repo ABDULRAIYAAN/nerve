@@ -123,7 +123,7 @@ type BoundMethod struct {
 
 // TypeName is the name Nerve uses for the type of a value.
 func TypeName(v Value) string {
-	switch v.(type) {
+	switch x := v.(type) {
 	case int64:
 		return "int"
 	case float64:
@@ -150,6 +150,10 @@ func TypeName(v Value) string {
 		return "generator"
 	case *LayerInstance:
 		return "layer"
+	case *StructVal:
+		return x.Type.Decl.Name
+	case *StructType:
+		return "struct"
 	}
 	return fmt.Sprintf("%T", v)
 }
@@ -220,6 +224,14 @@ func show(v Value, quote bool, depth int) string {
 		return "<generator " + x.Kind + ">"
 	case *LayerInstance:
 		return "<layer " + x.layer.decl.Name + ">"
+	case *StructType:
+		return "<struct " + x.Decl.Name + ">"
+	case *StructVal:
+		parts := make([]string, len(x.Vals))
+		for i, f := range x.Type.Decl.Fields {
+			parts[i] = f.Name + "=" + show(x.Vals[i], true, depth+1)
+		}
+		return x.Type.Decl.Name + "(" + strings.Join(parts, ", ") + ")"
 	}
 	return fmt.Sprintf("%v", v)
 }
@@ -281,6 +293,17 @@ func Equal(a, b Value) bool {
 	case *ErrorValue:
 		y, ok := b.(*ErrorValue)
 		return ok && x.Name == y.Name && x.Msg == y.Msg
+	case *StructVal:
+		y, ok := b.(*StructVal)
+		if !ok || x.Type != y.Type {
+			return false
+		}
+		for i := range x.Vals {
+			if !Equal(x.Vals[i], y.Vals[i]) {
+				return false
+			}
+		}
+		return true
 	}
 	return a == b
 }

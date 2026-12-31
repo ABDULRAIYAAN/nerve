@@ -234,3 +234,84 @@ test "missing layer":
 		t.Errorf("got %v", res[2].Err)
 	}
 }
+
+func TestStructsAndMatch(t *testing.T) {
+	got, err := runSrc(t, `
+struct P:
+    x: int
+    y: int = 5
+    tags: list = []
+
+a = P(1)
+b = P(x=1, y=5)
+print(a, a == b, a.y)
+a.y += 1
+a.tags.push("t")
+print(a.y, P(2).tags)
+
+def kind(v):
+    match v:
+        case P(x=0):
+            return "x zero"
+        case P(x, y) if x > y:
+            return "x big {x}"
+        case P():
+            return "a P"
+        case 1 | 2:
+            return "one or two"
+        case -1:
+            return "minus one"
+        case "s":
+            return "s"
+        case Oops:
+            return "oops"
+        case n:
+            return "other {n}"
+    return "nothing"
+
+def boom() fails Oops:
+    fail Oops
+
+for v in [P(0), P(9, 1), P(1), 2, -1, "s", 7]:
+    print(kind(v))
+print(kind(try boom()))
+
+def area(w, h):
+    return w * h
+print(area(h=2, w=3))
+`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := `P(x=1, y=5, tags=[]) true 5
+6 []
+x zero
+x big 9
+a P
+one or two
+minus one
+s
+other 7
+oops
+6
+`
+	if got != want {
+		t.Errorf("got:\n%s\nwant:\n%s", got, want)
+	}
+}
+
+func TestStructErrors(t *testing.T) {
+	cases := map[string]string{
+		"struct P:\n    x: int\nP(\"a\")":              "field 'x' should be int",
+		"struct P:\n    x: int\np = P(1)\np.x = \"a\"": "field 'x' should be int",
+		"struct P:\n    x: int\nprint(P(1).z)":         "P has no field 'z'",
+		"struct P:\n    x: int\nP()":                   "P needs a value for 'x'",
+		"def f(a: P):\n    pass\nf(1)":                 "expects a to be P",
+	}
+	for src, want := range cases {
+		_, err := runSrc(t, src)
+		if err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("%s\ngot %v, want %q", src, err, want)
+		}
+	}
+}

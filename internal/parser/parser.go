@@ -143,6 +143,12 @@ func (p *parser) stmt() (ast.Stmt, error) {
 		return p.serviceStmt()
 	case token.Layer:
 		return p.layerStmt()
+	case token.Struct:
+		return p.structStmt()
+	case token.Match:
+		return p.matchStmt()
+	case token.Case:
+		return nil, p.errHere("'case' must be inside a `match value:` block")
 	}
 	s, err := p.simpleStmt()
 	if err != nil {
@@ -426,6 +432,204 @@ func (p *parser) layerStmt() (ast.Stmt, error) {
 		return nil, err
 	}
 	return l, nil
+}
+
+func (p *parser) structStmt() (ast.Stmt, error) {
+	at := p.next().Pos
+	name, err := p.expect(token.Name, "after 'struct' (the struct's name)")
+	if err != nil {
+		return nil, err
+	}
+	st := &ast.Struct{At: at, Name: name.Text}
+	if _, err := p.expect(token.Colon, "after the struct name"); err != nil {
+		return nil, err
+	}
+	if _, err := p.expect(token.Newline, "after the struct name (put each field on its own line below)"); err != nil {
+		return nil, err
+	}
+	if _, err := p.expect(token.Indent, "for the struct's fields, like `name: str`"); err != nil {
+		return nil, err
+	}
+	for !p.at(token.Dedent) && !p.at(token.EOF) {
+		if p.accept(token.Newline) || p.accept(token.Pass) {
+			continue
+		}
+		fn, err := p.expect(token.Name, "for a field name, like `name: str`")
+		if err != nil {
+			return nil, err
+		}
+		if _, err := p.expect(token.Colon, "after the field name (then its type, like `age: int`)"); err != nil {
+			return nil, err
+		}
+		f := ast.Field{At: fn.Pos, Name: fn.Text}
+		if f.Type, err = p.typeRef(); err != nil {
+			return nil, err
+		}
+		if p.accept(token.Assign) {
+			if f.Default, err = p.expr(); err != nil {
+				return nil, err
+			}
+		} else {
+			for _, prev := range st.Fields {
+				if prev.Default != nil {
+					return nil, diag.New("syntax error", fn.Pos, "field '%s' has no default, so it must come before fields that have one", fn.Text)
+				}
+			}
+		}
+		for _, prev := range st.Fields {
+			if prev.Name == f.Name {
+				return nil, diag.New("syntax error", fn.Pos, "field '%s' is listed twice", f.Name)
+			}
+		}
+		st.Fields = append(st.Fields, f)
+		if err := p.endOfStatement(); err != nil {
+			return nil, err
+		}
+	}
+	p.accept(token.Dedent)
+	if len(st.Fields) == 0 {
+		return nil, diag.New("syntax error", at, "struct %s has no fields", st.Name)
+	}
+	return st, nil
+}
+
+func (p *parser) matchStmt() (ast.Stmt, error) {
+	at := p.next().Pos
+	subj, err := p.expr()
+	if err != nil {
+		return nil, err
+	}
+	m := &ast.Match{At: at, Subject: subj}
+	if _, err := p.expect(token.Colon, "after the value to match"); err != nil {
+		return nil, err
+	}
+	if _, err := p.expect(token.Newline, "after `match ...:` (put each case on its own line below)"); err != nil {
+		return nil, err
+	}
+	if _, err := p.expect(token.Indent, "for the cases, like `case 0:`"); err != nil {
+		return nil, err
+	}
+	for !p.at(token.Dedent) && !p.at(token.EOF) {
+		if p.accept(token.Newline) {
+			continue
+		}
+		ct, err := p.expect(token.Case, "inside match (each branch starts with `case`)")
+		if err != nil {
+			return nil, err
+		}
+		pat, err := p.pattern()
+		if err != nil {
+			return nil, err
+		}
+		mc := ast.MatchCase{At: ct.Pos, Pat: pat}
+		if p.accept(token.If) {
+			if mc.Guard, err = p.expr(); err != nil {
+				return nil, err
+			}
+		}
+		if mc.Body, err = p.block("after the case pattern"); err != nil {
+			return nil, err
+		}
+		m.Cases = append(m.Cases, mc)
+	}
+	p.accept(token.Dedent)
+	if len(m.Cases) == 0 {
+		return nil, diag.New("syntax error", at, "match needs at least one case")
+	}
+	return m, nil
+}
+
+func (p *parser) pattern() (ast.Pattern, error) {
+	first, err := p.singlePattern()
+	if err != nil {
+		return nil, err
+	}
+	if !p.at(token.Pipe) {
+		return first, nil
+	}
+	or := &ast.PatOr{At: first.Pos(), Alts: []ast.Pattern{first}}
+	for p.accept(token.Pipe) {
+		alt, err := p.singlePattern()
+		if err != nil {
+			return nil, err
+		}
+		if _, ok := alt.(*ast.PatBind); ok {
+			return nil, diag.New("syntax error", alt.Pos(), "a name that captures a value can't be one of several | choices")
+		}
+		or.Alts = append(or.Alts, alt)
+	}
+	if _, ok := first.(*ast.PatBind); ok {
+		return nil, diag.New("syntax error", first.Pos(), "a name that captures a value can't be one of several | choices")
+	}
+	return or, nil
+}
+
+func isCapitalized(s string) bool { return s != "" && s[0] >= 'A' && s[0] <= 'Z' }
+
+func (p *parser) singlePattern() (ast.Pattern, error) {
+	t := p.peek()
+	switch t.Kind {
+	case token.Name:
+		p.next()
+		if t.Text == "_" {
+			return &ast.PatWild{At: t.Pos}, nil
+		}
+		if !isCapitalized(t.Text) {
+			return &ast.PatBind{At: t.Pos, Name: t.Text}, nil
+		}
+		if !p.accept(token.LParen) {
+			return &ast.PatName{At: t.Pos, Name: t.Text}, nil
+		}
+		sp := &ast.PatStruct{At: t.Pos, Name: t.Text}
+		for !p.at(token.RParen) {
+			if p.at(token.Name) && p.peekAt(1).Kind == token.Assign {
+				n := p.next()
+				p.next()
+				sub, err := p.pattern()
+				if err != nil {
+					return nil, err
+				}
+				sp.Kw = append(sp.Kw, ast.KwPat{At: n.Pos, Name: n.Text, Pat: sub})
+			} else {
+				if len(sp.Kw) > 0 {
+					return nil, p.errHere("unnamed patterns must come before named ones")
+				}
+				sub, err := p.pattern()
+				if err != nil {
+					return nil, err
+				}
+				sp.Pos_ = append(sp.Pos_, sub)
+			}
+			if !p.accept(token.Comma) {
+				break
+			}
+		}
+		if _, err := p.expect(token.RParen, "to close the pattern"); err != nil {
+			return nil, err
+		}
+		return sp, nil
+	case token.Int, token.Float, token.True, token.False, token.Nil, token.Minus:
+		e, err := p.unary()
+		if err != nil {
+			return nil, err
+		}
+		return &ast.PatLit{At: t.Pos, Value: e}, nil
+	case token.String:
+		p.next()
+		e, err := p.stringLit(t)
+		if err != nil {
+			return nil, err
+		}
+		if s, ok := e.(*ast.StrLit); ok {
+			for _, part := range s.Parts {
+				if part.Expr != nil {
+					return nil, diag.New("syntax error", t.Pos, "a case pattern can't use {interpolation}")
+				}
+			}
+		}
+		return &ast.PatLit{At: t.Pos, Value: e}, nil
+	}
+	return nil, p.errHere("expected a pattern (a value like 0 or \"x\", a name, _, or a struct like User(name=\"Ada\")), found %s", describe(t))
 }
 
 func (p *parser) nameList(after token.Kind) ([]string, error) {
@@ -806,14 +1010,32 @@ func (p *parser) postfix() (ast.Expr, error) {
 	for {
 		switch p.peek().Kind {
 		case token.LParen:
-			at := p.next().Pos
-			var args []ast.Expr
+			p.next()
+			call := &ast.Call{At: callPos(x), Fn: x}
 			for !p.at(token.RParen) {
-				a, err := p.expr()
-				if err != nil {
-					return nil, err
+				if p.at(token.Name) && p.peekAt(1).Kind == token.Assign {
+					n := p.next()
+					p.next() // =
+					v, err := p.expr()
+					if err != nil {
+						return nil, err
+					}
+					for _, k := range call.Kwargs {
+						if k.Name == n.Text {
+							return nil, diag.New("syntax error", n.Pos, "'%s' is given twice", n.Text)
+						}
+					}
+					call.Kwargs = append(call.Kwargs, ast.KwArg{At: n.Pos, Name: n.Text, Value: v})
+				} else {
+					if len(call.Kwargs) > 0 {
+						return nil, p.errHere("unnamed arguments must come before named ones like name=value")
+					}
+					a, err := p.expr()
+					if err != nil {
+						return nil, err
+					}
+					call.Args = append(call.Args, a)
 				}
-				args = append(args, a)
 				if !p.accept(token.Comma) {
 					break
 				}
@@ -821,8 +1043,7 @@ func (p *parser) postfix() (ast.Expr, error) {
 			if _, err := p.expect(token.RParen, "to close the call"); err != nil {
 				return nil, err
 			}
-			_ = at
-			x = &ast.Call{At: callPos(x), Fn: x, Args: args}
+			x = call
 		case token.LBracket:
 			at := p.next().Pos
 			idx, err := p.expr()
@@ -1041,6 +1262,10 @@ func shiftPos(e ast.Expr, at token.Pos) {
 		shiftPos(x.Fn, at)
 		for _, a := range x.Args {
 			shiftPos(a, at)
+		}
+		for i := range x.Kwargs {
+			x.Kwargs[i].At = at
+			shiftPos(x.Kwargs[i].Value, at)
 		}
 	case *ast.Index:
 		x.At = at

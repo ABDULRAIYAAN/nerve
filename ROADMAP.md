@@ -16,11 +16,11 @@ checked off when it has tests and every existing test still passes.
 - [x] Property tests: `test "name" for x in ints(0, 1000):` with generators (`ints`, `floats`, `bools`, `strs`, `lists`, `one_of`), shrinking to the smallest failing input, and `--seed` / `--cases` to replay
 - [x] Lambdas: `lambda x: x * 2`, so `xs.map(lambda x: x + 1)` works
 - [x] User-defined services: `service Mailer:` with operation signatures, `layer FakeMailer for Mailer:` implementations with state, arguments and their own `needs`, and `provide FakeMailer as mail:` to look inside a layer in a test
+- [x] Structs: `struct User:` with typed fields and defaults, `User(name="Ada", age=36)`, field access and update, named arguments for functions too
+- [x] `match` with literal, `|`, capture, struct, error-name and `_` patterns, plus `if` guards
 
 ## Next
 
-- [ ] Structs: `struct User:` with typed fields, `User(name="Ada", age=36)`, field access and update
-- [ ] `match` on values, error names and struct shapes
 - [ ] Interactive REPL: `nerve` with no file
 - [ ] Static type checking of annotations (catch `add(1, "2")` before running)
 - [ ] Bytecode compiler and stack VM, with a benchmark against the tree-walker

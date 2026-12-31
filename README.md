@@ -88,6 +88,35 @@ print(xs.filter(lambda x: x % 2 == 0))   # lambdas for short functions
 
 Conditions must be `true` or `false`: `if 0:` is an error, not a silent "false". Integers that overflow stop the program instead of wrapping around.
 
+### Structs and match
+
+```python
+struct User:
+    name: str
+    age: int = 0          # fields can have defaults
+
+ada = User("Ada", 36)
+tim = User(name="Tim")   # or name the fields
+tim.age += 1
+
+def describe(value) -> str:
+    match value:
+        case 0:
+            return "zero"
+        case 1 | 2 | 3:
+            return "a small number"
+        case User(name=n, age=a) if a >= 18:
+            return "{n}, an adult"
+        case User(name=n):
+            return "{n}, under 18"
+        case NotFound:                 # an error with this name
+            return "a missing thing"
+        case _:
+            return "something else"
+```
+
+A lowercase name in a pattern captures the value (`n`, `a`), a capitalized one matches a struct or an error by name, and `_` matches anything. Pair `match` with `try` to handle each error differently: `match try find(users, "Grace"):`. Named arguments work for your own functions too: `area(w=3, h=2)`.
+
 ### Services and layers
 
 | Service | Operations | Layers |

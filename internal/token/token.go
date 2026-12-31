@@ -50,6 +50,7 @@ const (
 	LBrace   // {
 	RBrace   // }
 	Comma    // ,
+	Pipe     // |
 	Colon    // :
 	Dot      // .
 
@@ -82,6 +83,9 @@ const (
 	Service
 	Layer
 	As
+	Struct
+	Match
+	Case
 	Provide
 	keywordEnd
 )
@@ -94,11 +98,11 @@ var names = map[Kind]string{
 	Eq: "==", NotEq: "!=", Lt: "<", LtEq: "<=", Gt: ">", GtEq: ">=",
 	Arrow: "->", Question: "?", Coalesce: "??",
 	LParen: "(", RParen: ")", LBracket: "[", RBracket: "]", LBrace: "{", RBrace: "}",
-	Comma: ",", Colon: ":", Dot: ".",
+	Comma: ",", Pipe: "|", Colon: ":", Dot: ".",
 	Def: "def", Return: "return", If: "if", Elif: "elif", Else: "else", While: "while",
 	For: "for", In: "in", Break: "break", Continue: "continue", Pass: "pass",
 	True: "true", False: "false", Nil: "nil", And: "and", Or: "or", Not: "not",
-	Test: "test", Assert: "assert", Needs: "needs", Fails: "fails", Fail: "fail", TryKw: "try", Lambda: "lambda", Service: "service", Layer: "layer", As: "as", Provide: "provide",
+	Test: "test", Assert: "assert", Needs: "needs", Fails: "fails", Fail: "fail", TryKw: "try", Lambda: "lambda", Service: "service", Layer: "layer", As: "as", Struct: "struct", Match: "match", Case: "case", Provide: "provide",
 }
 
 func (k Kind) String() string {

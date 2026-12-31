@@ -268,6 +268,13 @@ func (in *Interp) exec(s ast.Stmt, env *Env) (ctrl, Value, error) {
 		env.Set(s.Name, &ServiceRef{Name: s.Name})
 		return ctrlNone, nil, nil
 
+	case *ast.Struct:
+		env.Set(s.Name, &StructType{Decl: s})
+		return ctrlNone, nil, nil
+
+	case *ast.Match:
+		return in.execMatch(s, env)
+
 	case *ast.Layer:
 		if _, builtin := services.Layers[s.Name]; builtin {
 			return ctrlNone, nil, rtErr(s.At, "%s is a built-in layer; pick another name", s.Name)
@@ -481,7 +488,15 @@ func (in *Interp) assign(s *ast.Assign, env *Env) error {
 		}
 		return rtErr(t.At, "can't set items of a %s", TypeName(obj))
 	case *ast.Attr:
-		return rtErr(t.At, "values don't have fields you can set yet")
+		obj, err := in.eval(t.X, env)
+		if err != nil {
+			return err
+		}
+		sv, ok := obj.(*StructVal)
+		if !ok {
+			return rtErr(t.At, "a %s has no fields you can set", TypeName(obj))
+		}
+		return sv.set(t.Name, v, t.At)
 	}
 	return rtErr(s.At, "can't assign to this")
 }
@@ -694,6 +709,9 @@ func (in *Interp) attr(x Value, name string, at token.Pos) (Value, error) {
 	if li, ok := x.(*LayerInstance); ok {
 		return li.field(name, at)
 	}
+	if sv, ok := x.(*StructVal); ok {
+		return sv.get(name, at)
+	}
 	if f := method(x, name); f != nil {
 		return &BoundMethod{Recv: x, Name: name, Fn: f}, nil
 	}
@@ -729,7 +747,55 @@ func (in *Interp) call(e *ast.Call, env *Env) (Value, error) {
 		}
 		args[i] = v
 	}
-	return in.CallValue(fn, args, e.At)
+	if len(e.Kwargs) == 0 {
+		return in.CallValue(fn, args, e.At)
+	}
+	kw := map[string]Value{}
+	var order []string
+	for _, k := range e.Kwargs {
+		v, err := in.eval(k.Value, env)
+		if err != nil {
+			return nil, err
+		}
+		kw[k.Name] = v
+		order = append(order, k.Name)
+	}
+	switch f := fn.(type) {
+	case *StructType:
+		return in.construct(f, args, kw, order, e.At)
+	case *Function:
+		// Put named arguments in their parameter's place.
+		full := make([]Value, len(f.Def.Params))
+		set := make([]bool, len(full))
+		if len(args) > len(full) {
+			return nil, rtErr(e.At, "%s() takes %d argument%s but got %d", f.Def.Name, len(full), plural(len(full)), len(args)+len(order))
+		}
+		for i, a := range args {
+			full[i], set[i] = a, true
+		}
+		for _, name := range order {
+			idx := -1
+			for i, p := range f.Def.Params {
+				if p.Name == name {
+					idx = i
+				}
+			}
+			if idx < 0 {
+				return nil, rtErr(e.At, "%s() has no parameter '%s'", f.Def.Name, name)
+			}
+			if set[idx] {
+				return nil, rtErr(e.At, "%s() got '%s' twice", f.Def.Name, name)
+			}
+			full[idx], set[idx] = kw[name], true
+		}
+		for i, ok := range set {
+			if !ok {
+				return nil, rtErr(e.At, "%s() is missing '%s'", f.Def.Name, f.Def.Params[i].Name)
+			}
+		}
+		return in.callFunction(f, full, e.At)
+	}
+	return nil, rtErr(e.At, "named arguments like %s=... only work for structs and functions you define", order[0])
 }
 
 // CallValue calls any callable Nerve value.
@@ -743,6 +809,8 @@ func (in *Interp) CallValue(fn Value, args []Value, at token.Pos) (Value, error)
 		return f.Fn(in, at, args)
 	case *LayerRef:
 		return &LayerCall{Name: f.Name, Args: args}, nil
+	case *StructType:
+		return in.construct(f, args, nil, nil, at)
 	}
 	if err := checkNotError(fn, at); err != nil {
 		return nil, err
@@ -811,6 +879,13 @@ func checkType(t *ast.TypeRef, v Value) error {
 			return nil
 		}
 	default:
+		// A capitalized type is a struct name: the value must be that struct.
+		if t.Name != "" && t.Name[0] >= 'A' && t.Name[0] <= 'Z' {
+			if sv, ok := v.(*StructVal); ok && sv.Type.Decl.Name == t.Name {
+				return nil
+			}
+			break
+		}
 		return nil
 	}
 	return fmt.Errorf("type mismatch")
