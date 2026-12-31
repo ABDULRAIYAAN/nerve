@@ -1,0 +1,274 @@
+// Command nerve runs, checks and tests Nerve programs.
+//
+//	nerve run file.nrv       check a program, then run it
+//	nerve test [path] [-k x] run the test blocks in a file or folder
+//	nerve check [path]       only check, don't run
+package main
+
+import (
+	"fmt"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"sort"
+	"strings"
+	"time"
+
+	"github.com/ABDULRAIYAAN/nerve/internal/ast"
+	"github.com/ABDULRAIYAAN/nerve/internal/check"
+	"github.com/ABDULRAIYAAN/nerve/internal/diag"
+	"github.com/ABDULRAIYAAN/nerve/internal/interp"
+	"github.com/ABDULRAIYAAN/nerve/internal/parser"
+)
+
+const version = "0.1.0"
+
+const usage = `Nerve %s: a language where every function says what it touches.
+
+Usage:
+  nerve run <file.nrv>              check a program, then run it
+  nerve test [file or folder] [-k name]  run test blocks (default: this folder)
+  nerve check [file or folder]      find mistakes without running anything
+  nerve version                     print the version
+`
+
+var color = isTerminal()
+
+func main() {
+	os.Exit(run(os.Args[1:]))
+}
+
+func run(args []string) int {
+	if len(args) == 0 {
+		fmt.Printf(usage, version)
+		return 0
+	}
+	switch args[0] {
+	case "run":
+		if len(args) < 2 {
+			fmt.Fprintln(os.Stderr, "nerve run: which file? e.g. nerve run hello.nrv")
+			return 2
+		}
+		return cmdRun(args[1])
+	case "test":
+		return cmdTest(args[1:])
+	case "check":
+		path := "."
+		if len(args) > 1 {
+			path = args[1]
+		}
+		return cmdCheck(path)
+	case "version", "--version", "-v":
+		fmt.Println("nerve", version)
+		return 0
+	case "help", "--help", "-h":
+		fmt.Printf(usage, version)
+		return 0
+	}
+	if strings.HasSuffix(args[0], ".nrv") {
+		return cmdRun(args[0])
+	}
+	fmt.Fprintf(os.Stderr, "nerve: unknown command %q\n\n", args[0])
+	fmt.Printf(usage, version)
+	return 2
+}
+
+// load reads, parses and checks a file, printing any problems.
+func load(path string) (*ast.Program, string, bool) {
+	b, err := os.ReadFile(path)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "nerve: can't read %s: %v\n", path, err)
+		return nil, "", false
+	}
+	src := string(b)
+	prog, err := parser.Parse(src)
+	if err != nil {
+		printErr(path, src, err)
+		return nil, src, false
+	}
+	if errs := check.Check(prog); len(errs) > 0 {
+		for _, e := range errs {
+			printErr(path, src, e)
+		}
+		fmt.Fprintf(os.Stderr, "%d problem%s found in %s\n", len(errs), plural(len(errs)), path)
+		return nil, src, false
+	}
+	return prog, src, true
+}
+
+func cmdRun(path string) int {
+	prog, src, ok := load(path)
+	if !ok {
+		return 1
+	}
+	in := interp.New(os.Stdout)
+	in.ProvideReal()
+	if err := in.Run(prog); err != nil {
+		if a, ok := err.(*interp.AssertError); ok {
+			err = diag.New("assertion failed", a.At, "%s", a.Msg)
+		}
+		printErr(path, src, err)
+		return 1
+	}
+	return 0
+}
+
+func cmdCheck(path string) int {
+	files, err := nrvFiles(path)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "nerve check:", err)
+		return 2
+	}
+	bad := 0
+	for _, f := range files {
+		if _, _, ok := load(f); !ok {
+			bad++
+		}
+	}
+	if bad > 0 {
+		return 1
+	}
+	fmt.Printf("%s %d file%s, no problems\n", paint("32", "ok"), len(files), plural(len(files)))
+	return 0
+}
+
+func cmdTest(args []string) int {
+	path, filter := ".", ""
+	for i := 0; i < len(args); i++ {
+		if args[i] == "-k" && i+1 < len(args) {
+			filter = args[i+1]
+			i++
+			continue
+		}
+		path = args[i]
+	}
+	files, err := nrvFiles(path)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "nerve test:", err)
+		return 2
+	}
+	start := time.Now()
+	passed, failed, broken := 0, 0, 0
+	for _, f := range files {
+		prog, src, ok := load(f)
+		if !ok {
+			broken++
+			continue
+		}
+		hasTests := false
+		for _, s := range prog.Stmts {
+			if _, ok := s.(*ast.Test); ok {
+				hasTests = true
+				break
+			}
+		}
+		if !hasTests {
+			continue
+		}
+		in := interp.New(os.Stdout)
+		results, err := in.RunTests(prog, filter)
+		if err != nil {
+			printErr(f, src, err)
+			broken++
+			continue
+		}
+		if len(results) == 0 {
+			continue
+		}
+		fmt.Println(paint("1", f))
+		for _, r := range results {
+			if r.Passed {
+				passed++
+				fmt.Printf("  %s  %s %s\n", paint("32", "PASS"), r.Name, paint("2", fmtDur(r.Duration)))
+			} else {
+				failed++
+				fmt.Printf("  %s  %s\n", paint("31", "FAIL"), r.Name)
+				for _, line := range strings.Split(strings.TrimRight(diag.Render(f, src, r.Err), "\n"), "\n") {
+					fmt.Println("        " + line)
+				}
+			}
+		}
+	}
+	summary := fmt.Sprintf("%d passed, %d failed", passed, failed)
+	if broken > 0 {
+		summary += fmt.Sprintf(", %d file%s didn't load", broken, plural(broken))
+	}
+	summary += " " + paint("2", "in "+fmtDur(time.Since(start)))
+	if passed+failed+broken == 0 {
+		fmt.Println("no tests found")
+		return 0
+	}
+	if failed > 0 || broken > 0 {
+		fmt.Println(paint("31", summary))
+		return 1
+	}
+	fmt.Println(paint("32", summary))
+	return 0
+}
+
+func nrvFiles(path string) ([]string, error) {
+	info, err := os.Stat(path)
+	if err != nil {
+		return nil, err
+	}
+	if !info.IsDir() {
+		return []string{path}, nil
+	}
+	var files []string
+	err = filepath.WalkDir(path, func(p string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if d.IsDir() && p != path && (strings.HasPrefix(d.Name(), ".") || d.Name() == "node_modules") {
+			return filepath.SkipDir
+		}
+		if !d.IsDir() && strings.HasSuffix(p, ".nrv") {
+			files = append(files, p)
+		}
+		return nil
+	})
+	sort.Strings(files)
+	return files, err
+}
+
+func printErr(path, src string, err error) {
+	out := diag.Render(path, src, err)
+	if color {
+		if i := strings.Index(out, ":"); i > 0 {
+			out = paint("1;31", out[:i]) + out[i:]
+		}
+	}
+	fmt.Fprint(os.Stderr, out)
+}
+
+func paint(code, s string) string {
+	if !color {
+		return s
+	}
+	return "\x1b[" + code + "m" + s + "\x1b[0m"
+}
+
+func fmtDur(d time.Duration) string {
+	switch {
+	case d < time.Millisecond:
+		return fmt.Sprintf("%dµs", d.Microseconds())
+	case d < time.Second:
+		return fmt.Sprintf("%.1fms", float64(d.Microseconds())/1000)
+	}
+	return fmt.Sprintf("%.2fs", d.Seconds())
+}
+
+func plural(n int) string {
+	if n == 1 {
+		return ""
+	}
+	return "s"
+}
+
+func isTerminal() bool {
+	if os.Getenv("NO_COLOR") != "" {
+		return false
+	}
+	fi, err := os.Stdout.Stat()
+	return err == nil && fi.Mode()&os.ModeCharDevice != 0
+}

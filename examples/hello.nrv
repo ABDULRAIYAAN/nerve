@@ -1,0 +1,19 @@
+# Your first Nerve program. Run it with: nerve run examples/hello.nrv
+
+name = "Nerve"
+print("Hello from {name}!")
+
+def fib(n: int) -> int:
+    if n < 2:
+        return n
+    return fib(n - 1) + fib(n - 2)
+
+for i in range(10):
+    print("fib({i}) = {fib(i)}")
+
+scores = {"ada": 91, "linus": 78, "grace": 99}
+best = ""
+for who in scores:
+    if best == "" or scores[who] > scores[best]:
+        best = who
+print("top score: {best} with {scores[best]}")

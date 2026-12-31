@@ -1,0 +1,96 @@
+package check
+
+import (
+	"strings"
+	"testing"
+
+	"github.com/ABDULRAIYAAN/nerve/internal/parser"
+)
+
+func problems(t *testing.T, src string) string {
+	t.Helper()
+	prog, err := parser.Parse(src)
+	if err != nil {
+		t.Fatalf("parse: %v", err)
+	}
+	var out []string
+	for _, e := range Check(prog) {
+		out = append(out, e.Msg)
+	}
+	return strings.Join(out, "\n")
+}
+
+func TestGoodProgramHasNoProblems(t *testing.T) {
+	src := `
+def read(p: str) -> str needs Fs fails NotFound, IoError:
+    return Fs.read_text(p)?
+
+def size() -> int needs Fs:
+    return parse_int(read("x") ?? "") ?? 1
+
+def now_plus(n: int) -> int needs Clock:
+    return Clock.now() + n
+
+test "size":
+    provide MemFs:
+        assert size() == 1
+
+test "clock":
+    provide FixedClock(10):
+        assert now_plus(1) == 11
+
+x = size()
+r = try read("y")
+`
+	if got := problems(t, src); got != "" {
+		t.Errorf("unexpected problems:\n%s", got)
+	}
+}
+
+func TestNeeds(t *testing.T) {
+	cases := map[string]string{
+		"def f():\n    Fs.exists(\"x\")\n":                                  "f() uses Fs, but its signature doesn't say so",
+		"def g() needs Clock:\n    return Clock.now()\ndef f():\n    g()\n": "f() calls g(), which needs Clock",
+		"def f() needs Disk:\n    pass\n":                                   "'Disk', which isn't a service",
+		"test \"t\":\n    Fs.exists(\"x\")\n":                               "this test uses Fs, but no layer for it is provided",
+		"def g() needs Fs:\n    pass\ntest \"t\":\n    g()\n":               "g() needs Fs, but this test doesn't provide it",
+		"def f() needs Fs:\n    Fs.rm(\"x\")\n":                             "Fs has no operation 'rm'",
+		"test \"t\":\n    provide FixedClock:\n        pass\n":              "FixedClock needs 1 argument",
+		"test \"t\":\n    provide Disk:\n        pass\n":                    "'Disk' isn't a layer",
+	}
+	for src, want := range cases {
+		if got := problems(t, src); !strings.Contains(got, want) {
+			t.Errorf("for:\n%s\ngot:  %q\nwant: %q", src, got, want)
+		}
+	}
+}
+
+func TestFails(t *testing.T) {
+	cases := map[string]string{
+		"x = parse_int(\"1\")\n":                            "parse_int() can fail with Malformed",
+		"def f() -> int:\n    return parse_int(\"1\")?\n":   "the ? passes Malformed up, so f() must list it",
+		"def f() -> int:\n    return parse_int(\"1\")\n":    "returning this call passes Malformed up",
+		"def f():\n    fail Nope\n":                         "f() fails with Nope here, but its signature doesn't list it",
+		"def g() fails A:\n    fail A\ndef f():\n    g()\n": "g() can fail with A",
+		"def f() needs Fs:\n    s = Fs.read_text(\"x\")\n":  "Fs.read_text() can fail with NotFound, IoError",
+	}
+	for src, want := range cases {
+		if got := problems(t, src); !strings.Contains(got, want) {
+			t.Errorf("for:\n%s\ngot:  %q\nwant: %q", src, got, want)
+		}
+	}
+}
+
+func TestNamesAndPlacement(t *testing.T) {
+	cases := map[string]string{
+		"page_size = 1\nprint(pagesize)\n": "Did you mean 'page_size'?",
+		"break\n":                          "'break' is only allowed inside a loop",
+		"return 1\n":                       "'return' is only allowed inside a function",
+		"def f():\n    test \"x\":\n        pass\n": "tests must be at the top level",
+	}
+	for src, want := range cases {
+		if got := problems(t, src); !strings.Contains(got, want) {
+			t.Errorf("for:\n%s\ngot:  %q\nwant: %q", src, got, want)
+		}
+	}
+}

@@ -1,0 +1,30 @@
+# Time is a service too. A test can freeze the clock with FixedClock,
+# so code that depends on the time gives the same answer every run.
+
+def greeting() -> str needs Clock:
+    hour = (Clock.now() / 3600000) % 24
+    if hour < 12:
+        return "Good morning"
+    elif hour < 18:
+        return "Good afternoon"
+    return "Good evening"
+
+def is_expired(created_ms: int, ttl_ms: int) -> bool needs Clock:
+    return Clock.now() - created_ms > ttl_ms
+
+print(greeting())
+
+test "morning at 9am":
+    provide FixedClock(9 * 3600000):
+        assert greeting() == "Good morning"
+
+test "evening at 8pm":
+    provide FixedClock(20 * 3600000):
+        assert greeting() == "Good evening"
+
+test "a token expires after its ttl":
+    provide FixedClock(1000):
+        created = Clock.now()
+        assert is_expired(created, 500) == false
+        Clock.sleep(600)
+        assert is_expired(created, 500)

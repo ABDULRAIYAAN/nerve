@@ -1,0 +1,33 @@
+# Errors are part of a function's signature with `fails`.
+# Callers must handle them: `?` passes the error up, `??` uses a fallback,
+# and `try` hands you the error so you can look at it.
+
+def withdraw(balance: int, amount: int) -> int fails TooMuch, BadAmount:
+    if amount <= 0:
+        fail BadAmount("amount must be positive, got {amount}")
+    if amount > balance:
+        fail TooMuch("can't take {amount} from {balance}")
+    return balance - amount
+
+def withdraw_twice(balance: int, amount: int) -> int fails TooMuch, BadAmount:
+    after = withdraw(balance, amount)?
+    return withdraw(after, amount)?
+
+print(withdraw(100, 30) ?? 0)
+print(withdraw(100, 300) ?? 0)
+
+test "a normal withdrawal":
+    assert withdraw(100, 30)? == 70
+
+test "taking too much fails":
+    assert is_error(withdraw(100, 300))
+
+test "the error has a name and a message":
+    result = try withdraw(10, 50)
+    assert is_error(result)
+    assert result.name == "TooMuch"
+    assert result.message == "can't take 50 from 10"
+
+test "errors pass up through ?":
+    assert withdraw_twice(100, 30)? == 40
+    assert withdraw_twice(50, 30) ?? -1 == -1

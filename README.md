@@ -1,0 +1,170 @@
+# Nerve
+
+**A small language where every function says what it touches.**
+
+Nerve looks like Python, but a function that reads a file, checks the clock, uses randomness or reads an environment variable has to say so in its signature. Errors are part of the signature too. Because of that, any test can swap the real world for a fake one in one line, and the checker catches mistakes before your code runs.
+
+```python
+def page_size() -> int needs Fs:
+    text = Fs.read_text("page_size.txt") ?? ""
+    return parse_int(text) ?? 25
+
+test "reads the page size from a file":
+    provide MemFs:
+        Fs.write_text("page_size.txt", "50") ?? nil
+        assert page_size() == 50
+```
+
+`provide MemFs:` gives the test an empty in-memory file system, so it never touches your real disk.
+
+## Why
+
+In most languages any function can quietly read files, call the network or check the time. That makes code hard to test and hard to trust, especially code written fast or written by an AI. Nerve makes those effects visible:
+
+- **`needs`**: a function lists the services it uses (`Fs`, `Clock`, `Random`, `Env`). Calling a function that needs `Fs` from one that doesn't declare it is a check error.
+- **`provide`**: swap in a different implementation (a layer) for a block of code: `MemFs`, `FixedClock(1000)`, `SeededRandom(42)`, `FakeEnv({...})`.
+- **Hermetic tests**: a test starts with no services at all. If it touches `Fs` without a `provide`, Nerve stops and tells you which layer to use.
+- **`fails`**: a function lists the errors it can fail with. Callers must handle them with `?` (pass it up), `??` (use a fallback) or `try` (look at the error).
+- **Clear errors**: every problem points at the exact line and says how to fix it.
+
+```
+check error: page_size() uses Fs, but its signature doesn't say so. Add `needs Fs` after the parameters
+  --> config.nrv:2:12
+   |
+ 2 |     text = Fs.read_text("page_size.txt") ?? ""
+   |            ^
+```
+
+## Install
+
+You need [Go](https://go.dev/dl/) 1.22 or newer.
+
+```sh
+go install github.com/ABDULRAIYAAN/nerve/cmd/nerve@latest
+```
+
+Or build from source:
+
+```sh
+git clone https://github.com/ABDULRAIYAAN/nerve && cd nerve
+go build -o nerve ./cmd/nerve
+```
+
+## Use
+
+```sh
+nerve run examples/hello.nrv     # check, then run a program
+nerve test examples              # run every test block in a folder
+nerve test examples -k clock     # only tests whose name contains "clock"
+nerve check examples             # find mistakes without running anything
+```
+
+## A tour
+
+### Basics
+
+```python
+name = "Nerve"
+print("Hello from {name}!")        # strings can hold {expressions}
+
+def fib(n: int) -> int:            # types are checked when the function is called
+    if n < 2:
+        return n
+    return fib(n - 1) + fib(n - 2)
+
+scores = {"ada": 91, "grace": 99}  # maps keep insertion order
+for who in scores:
+    print(who, scores[who])
+
+xs = [3, 1, 2]
+xs.sort()
+xs.push(4)
+print(xs.map(fib), sum(xs), "ell" in "hello")
+```
+
+Conditions must be `true` or `false`: `if 0:` is an error, not a silent "false". Integers that overflow stop the program instead of wrapping around.
+
+### Services and layers
+
+| Service | Operations | Layers |
+|---|---|---|
+| `Fs` | `read_text`, `write_text`, `append_text`, `exists`, `delete`, `list` | `RealFs`, `MemFs` |
+| `Clock` | `now`, `sleep` | `SystemClock`, `FixedClock(ms)` |
+| `Random` | `int`, `float`, `choice`, `shuffle` | `SystemRandom`, `SeededRandom(seed)` |
+| `Env` | `get` | `RealEnv`, `FakeEnv(map)` |
+
+`nerve run` provides the real layers to your program. Tests get none until they `provide` them.
+
+```python
+def is_expired(created_ms: int, ttl_ms: int) -> bool needs Clock:
+    return Clock.now() - created_ms > ttl_ms
+
+test "a token expires after its ttl":
+    provide FixedClock(1000):
+        created = Clock.now()
+        assert is_expired(created, 500) == false
+        Clock.sleep(600)               # moves the fixed clock forward instantly
+        assert is_expired(created, 500)
+```
+
+### Errors
+
+```python
+def withdraw(balance: int, amount: int) -> int fails TooMuch, BadAmount:
+    if amount <= 0:
+        fail BadAmount("amount must be positive, got {amount}")
+    if amount > balance:
+        fail TooMuch("can't take {amount} from {balance}")
+    return balance - amount
+
+def withdraw_twice(balance: int, amount: int) -> int fails TooMuch, BadAmount:
+    after = withdraw(balance, amount)?   # ? passes the error up
+    return withdraw(after, amount)?
+
+print(withdraw(100, 300) ?? 0)           # ?? uses a fallback: prints 0
+
+r = try withdraw(10, 50)                 # try hands you the error to look at
+if is_error(r):
+    print(r.name, r.message)             # TooMuch can't take 50 from 10
+```
+
+Leaving a failing call unhandled, or passing up an error your signature doesn't list, is a check error.
+
+### Tests
+
+```python
+test "all rows fit on the pages":
+    assert page_count(30) * 25 >= 30
+```
+
+A failing assert shows both sides:
+
+```
+FAIL  all rows fit on the pages
+      assertion failed: 25 >= 30 is false
+        --> pages.nrv:4:5
+```
+
+## How it works
+
+Nerve is written in Go with no dependencies.
+
+| Stage | Package | What it does |
+|---|---|---|
+| Lexer | `internal/lexer` | Turns text into tokens, tracking indentation to emit `indent` and `dedent` |
+| Parser | `internal/parser` | Recursive descent with precedence climbing, builds the syntax tree |
+| Checker | `internal/check` | Verifies `needs`, `fails`, names and placement before anything runs |
+| Interpreter | `internal/interp` | Walks the tree; services are looked up in a stack of `provide` frames |
+| Diagnostics | `internal/diag` | Prints errors with the source line and a caret |
+
+## Status
+
+Early and changing fast. See [ROADMAP.md](ROADMAP.md) for what's done and what's next.
+
+## Credits
+
+The idea of functions declaring the services they use, and of tests swapping them with `provide`, comes from [Blood](https://github.com/anomalyco/blood). Nerve is a separate, much smaller language with its own Python-style design and implementation.
+
+## License
+
+MIT, see [LICENSE](LICENSE).

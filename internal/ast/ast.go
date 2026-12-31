@@ -1,0 +1,335 @@
+// Package ast defines the syntax tree that the Nerve parser builds.
+package ast
+
+import "github.com/ABDULRAIYAAN/nerve/internal/token"
+
+// Node is anything in the tree. Every node knows where it starts in the source.
+type Node interface {
+	Pos() token.Pos
+}
+
+// Expr is a node that produces a value.
+type Expr interface {
+	Node
+	exprNode()
+}
+
+// Stmt is a node that does something.
+type Stmt interface {
+	Node
+	stmtNode()
+}
+
+// Program is a whole source file.
+type Program struct {
+	Stmts []Stmt
+}
+
+// ---------- Types (parsed now, checked in a later stage) ----------
+
+// TypeRef is a written type such as int, str or list[int].
+type TypeRef struct {
+	At   token.Pos
+	Name string
+	Args []*TypeRef
+}
+
+func (t *TypeRef) String() string {
+	if t == nil {
+		return ""
+	}
+	s := t.Name
+	if len(t.Args) > 0 {
+		s += "["
+		for i, a := range t.Args {
+			if i > 0 {
+				s += ", "
+			}
+			s += a.String()
+		}
+		s += "]"
+	}
+	return s
+}
+
+// ---------- Expressions ----------
+
+type Ident struct {
+	At   token.Pos
+	Name string
+}
+
+type IntLit struct {
+	At    token.Pos
+	Value int64
+}
+
+type FloatLit struct {
+	At    token.Pos
+	Value float64
+}
+
+// StrLit is a string. Parts holds literal text and interpolated expressions
+// in order: "hi {name}!" becomes ["hi ", Ident(name), "!"].
+type StrLit struct {
+	At    token.Pos
+	Parts []StrPart
+}
+
+// StrPart is either literal text or an expression inside {}.
+type StrPart struct {
+	Text string
+	Expr Expr // nil for plain text
+}
+
+type BoolLit struct {
+	At    token.Pos
+	Value bool
+}
+
+type NilLit struct {
+	At token.Pos
+}
+
+type ListLit struct {
+	At    token.Pos
+	Items []Expr
+}
+
+type MapEntry struct {
+	Key   Expr
+	Value Expr
+}
+
+type MapLit struct {
+	At      token.Pos
+	Entries []MapEntry
+}
+
+type Unary struct {
+	At token.Pos
+	Op token.Kind // Minus, Not
+	X  Expr
+}
+
+type Binary struct {
+	At token.Pos
+	Op token.Kind
+	L  Expr
+	R  Expr
+}
+
+// Logical is `and` / `or`, which only evaluate the right side when needed.
+type Logical struct {
+	At token.Pos
+	Op token.Kind
+	L  Expr
+	R  Expr
+}
+
+// Coalesce is `a ?? b`: a, unless a is nil (or later, an error), then b.
+type Coalesce struct {
+	At token.Pos
+	L  Expr
+	R  Expr
+}
+
+type Call struct {
+	At   token.Pos
+	Fn   Expr
+	Args []Expr
+}
+
+type Index struct {
+	At  token.Pos
+	X   Expr
+	Idx Expr
+}
+
+type Attr struct {
+	At   token.Pos
+	X    Expr
+	Name string
+}
+
+func (e *Ident) Pos() token.Pos    { return e.At }
+func (e *IntLit) Pos() token.Pos   { return e.At }
+func (e *FloatLit) Pos() token.Pos { return e.At }
+func (e *StrLit) Pos() token.Pos   { return e.At }
+func (e *BoolLit) Pos() token.Pos  { return e.At }
+func (e *NilLit) Pos() token.Pos   { return e.At }
+func (e *ListLit) Pos() token.Pos  { return e.At }
+func (e *MapLit) Pos() token.Pos   { return e.At }
+func (e *Unary) Pos() token.Pos    { return e.At }
+func (e *Binary) Pos() token.Pos   { return e.At }
+func (e *Logical) Pos() token.Pos  { return e.At }
+func (e *Coalesce) Pos() token.Pos { return e.At }
+func (e *Call) Pos() token.Pos     { return e.At }
+func (e *Index) Pos() token.Pos    { return e.At }
+func (e *Attr) Pos() token.Pos     { return e.At }
+
+func (*Ident) exprNode()    {}
+func (*IntLit) exprNode()   {}
+func (*FloatLit) exprNode() {}
+func (*StrLit) exprNode()   {}
+func (*BoolLit) exprNode()  {}
+func (*NilLit) exprNode()   {}
+func (*ListLit) exprNode()  {}
+func (*MapLit) exprNode()   {}
+func (*Unary) exprNode()    {}
+func (*Binary) exprNode()   {}
+func (*Logical) exprNode()  {}
+func (*Coalesce) exprNode() {}
+func (*Call) exprNode()     {}
+func (*Index) exprNode()    {}
+func (*Attr) exprNode()     {}
+
+// ---------- Statements ----------
+
+type ExprStmt struct {
+	X Expr
+}
+
+// Assign is `target = value` or a compound form like `target += value`.
+// Target is an Ident, Index or Attr.
+type Assign struct {
+	At     token.Pos
+	Target Expr
+	Op     token.Kind // Assign, PlusEq, MinusEq, StarEq, SlashEq
+	Value  Expr
+}
+
+type Elif struct {
+	Cond Expr
+	Body []Stmt
+}
+
+type If struct {
+	At    token.Pos
+	Cond  Expr
+	Then  []Stmt
+	Elifs []Elif
+	Else  []Stmt
+}
+
+type While struct {
+	At   token.Pos
+	Cond Expr
+	Body []Stmt
+}
+
+type For struct {
+	At   token.Pos
+	Var  string
+	Iter Expr
+	Body []Stmt
+}
+
+type Return struct {
+	At    token.Pos
+	Value Expr // nil for a bare return
+}
+
+type Break struct{ At token.Pos }
+type Continue struct{ At token.Pos }
+type Pass struct{ At token.Pos }
+
+type Param struct {
+	At   token.Pos
+	Name string
+	Type *TypeRef // nil if not written
+}
+
+// Def is a function definition:
+//
+//	def name(a: int, b: int) -> int needs Fs, Clock fails NotFound:
+type Def struct {
+	At     token.Pos
+	Name   string
+	Params []Param
+	Ret    *TypeRef // nil if not written
+	Needs  []string // services this function uses (checked in a later stage)
+	Fails  []string // errors this function can fail with (checked in a later stage)
+	Body   []Stmt
+}
+
+// Test is a `test "name":` block, run by `nerve test`.
+type Test struct {
+	At   token.Pos
+	Name string
+	Body []Stmt
+}
+
+// Assert is `assert cond` or `assert cond, "message"`.
+type Assert struct {
+	At   token.Pos
+	Cond Expr
+	Msg  Expr // nil if not given
+}
+
+// Provide swaps in implementations of services for the code inside it:
+//
+//	provide MemFs, FixedClock(1000):
+//	    ...
+type Provide struct {
+	At     token.Pos
+	Layers []Expr // each an Ident or a Call like FixedClock(1000)
+	Body   []Stmt
+}
+
+// Fail stops the current function with an error: `fail NotFound("no such user")`.
+type Fail struct {
+	At   token.Pos
+	Name string
+	Msg  Expr // nil if no message
+}
+
+func (s *Provide) Pos() token.Pos { return s.At }
+func (s *Fail) Pos() token.Pos    { return s.At }
+func (*Provide) stmtNode()        {}
+func (*Fail) stmtNode()           {}
+
+// Try is `expr?`: if expr is an error, return it from the current function.
+type Try struct {
+	At token.Pos
+	X  Expr
+}
+
+func (e *Try) Pos() token.Pos { return e.At }
+func (*Try) exprNode()        {}
+
+// Capture is `try expr`: the value, or the error itself if expr failed, so
+// code can look at it: `r = try load(p)` then `if is_error(r): print(r.name)`.
+type Capture struct {
+	At token.Pos
+	X  Expr
+}
+
+func (e *Capture) Pos() token.Pos { return e.At }
+func (*Capture) exprNode()        {}
+
+func (s *ExprStmt) Pos() token.Pos { return s.X.Pos() }
+func (s *Assign) Pos() token.Pos   { return s.At }
+func (s *If) Pos() token.Pos       { return s.At }
+func (s *While) Pos() token.Pos    { return s.At }
+func (s *For) Pos() token.Pos      { return s.At }
+func (s *Return) Pos() token.Pos   { return s.At }
+func (s *Break) Pos() token.Pos    { return s.At }
+func (s *Continue) Pos() token.Pos { return s.At }
+func (s *Pass) Pos() token.Pos     { return s.At }
+func (s *Def) Pos() token.Pos      { return s.At }
+func (s *Test) Pos() token.Pos     { return s.At }
+func (s *Assert) Pos() token.Pos   { return s.At }
+
+func (*ExprStmt) stmtNode() {}
+func (*Assign) stmtNode()   {}
+func (*If) stmtNode()       {}
+func (*While) stmtNode()    {}
+func (*For) stmtNode()      {}
+func (*Return) stmtNode()   {}
+func (*Break) stmtNode()    {}
+func (*Continue) stmtNode() {}
+func (*Pass) stmtNode()     {}
+func (*Def) stmtNode()      {}
+func (*Test) stmtNode()     {}
+func (*Assert) stmtNode()   {}

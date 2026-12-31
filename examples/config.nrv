@@ -1,0 +1,33 @@
+# Functions say what they touch. page_size() reads a file, so it says `needs Fs`.
+# Tests swap in a fake file system with `provide MemFs:`, so they never touch your disk.
+#
+#   nerve run examples/config.nrv
+#   nerve test examples/config.nrv
+
+def page_size() -> int needs Fs:
+    text = Fs.read_text("page_size.txt") ?? ""
+    return parse_int(text) ?? 25
+
+def load_required(path: str) -> str needs Fs fails NotFound, IoError:
+    return Fs.read_text(path)?
+
+print("page size: {page_size()}")
+
+test "reads the page size from a file":
+    provide MemFs:
+        Fs.write_text("page_size.txt", "50\n") ?? nil
+        assert page_size() == 50
+
+test "falls back to 25 when the file is missing":
+    provide MemFs:
+        assert page_size() == 25
+
+test "falls back to 25 when the file isn't a number":
+    provide MemFs:
+        Fs.write_text("page_size.txt", "lots") ?? nil
+        assert page_size() == 25
+
+test "a missing required file is an error":
+    provide MemFs:
+        result = load_required("secrets.txt") ?? "missing"
+        assert result == "missing"

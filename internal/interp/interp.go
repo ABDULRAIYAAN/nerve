@@ -1,0 +1,994 @@
+// Package interp runs Nerve programs by walking the syntax tree.
+package interp
+
+import (
+	"fmt"
+	"io"
+	"math"
+	"os"
+	"strings"
+
+	"github.com/ABDULRAIYAAN/nerve/internal/ast"
+	"github.com/ABDULRAIYAAN/nerve/internal/diag"
+	"github.com/ABDULRAIYAAN/nerve/internal/services"
+	"github.com/ABDULRAIYAAN/nerve/internal/token"
+)
+
+// MaxDepth is how deep function calls can go before Nerve stops the program.
+const MaxDepth = 10000
+
+// Env is one scope of variables. Functions get their own Env whose parent is
+// the scope they were defined in, so inner functions can see outer variables.
+type Env struct {
+	vars   map[string]Value
+	parent *Env
+}
+
+func NewEnv(parent *Env) *Env { return &Env{vars: map[string]Value{}, parent: parent} }
+
+func (e *Env) Get(name string) (Value, bool) {
+	for s := e; s != nil; s = s.parent {
+		if v, ok := s.vars[name]; ok {
+			return v, true
+		}
+	}
+	return nil, false
+}
+
+func (e *Env) Set(name string, v Value) { e.vars[name] = v }
+
+// providerFrame is one `provide` block: the layers it swapped in.
+type providerFrame struct {
+	impls  map[string]ServiceImpl
+	parent *providerFrame
+}
+
+// Interp runs Nerve code.
+type Interp struct {
+	Globals   *Env
+	Out       io.Writer
+	providers *providerFrame
+	depth     int
+}
+
+// New makes an interpreter that prints to out.
+func New(out io.Writer) *Interp {
+	if out == nil {
+		out = os.Stdout
+	}
+	in := &Interp{Out: out}
+	in.Globals = NewEnv(nil)
+	for name, b := range builtins() {
+		in.Globals.Set(name, b)
+	}
+	for name := range services.All {
+		in.Globals.Set(name, &ServiceRef{Name: name})
+	}
+	for name := range services.Layers {
+		in.Globals.Set(name, &LayerRef{Name: name})
+	}
+	return in
+}
+
+// ProvideReal makes the real file system, clock, randomness and environment
+// available, as `nerve run` does for a program.
+func (in *Interp) ProvideReal() {
+	impls := map[string]ServiceImpl{}
+	for name, s := range services.All {
+		impl, _ := newLayer(s.Real, nil)
+		impls[name] = impl
+	}
+	in.providers = &providerFrame{impls: impls, parent: in.providers}
+}
+
+// ClearProviders removes every provided service (tests start with none).
+func (in *Interp) ClearProviders() { in.providers = nil }
+
+func (in *Interp) lookupService(name string) ServiceImpl {
+	for f := in.providers; f != nil; f = f.parent {
+		if impl, ok := f.impls[name]; ok {
+			return impl
+		}
+	}
+	return nil
+}
+
+// ---------- control flow ----------
+
+type ctrl int
+
+const (
+	ctrlNone ctrl = iota
+	ctrlBreak
+	ctrlContinue
+	ctrlReturn
+)
+
+// propagate carries an error passed up by `?` to the nearest function call.
+type propagate struct {
+	err *ErrorValue
+}
+
+func (p *propagate) Error() string { return "unhandled error " + p.err.String() }
+
+func rtErr(at token.Pos, format string, args ...any) error {
+	return diag.New("runtime error", at, format, args...)
+}
+
+// Unhandled turns an error that escaped to the top of a program or test into
+// a located diagnostic.
+func Unhandled(err error) error {
+	if p, ok := err.(*propagate); ok {
+		return diag.New("unhandled error", p.err.At, "%s (nothing caught it with ?? before it reached the top)", p.err.String())
+	}
+	return err
+}
+
+// Run executes a whole program at the top level.
+func (in *Interp) Run(prog *ast.Program) error {
+	c, v, err := in.execBlock(prog.Stmts, in.Globals)
+	if err != nil {
+		return Unhandled(err)
+	}
+	if ev, ok := v.(*ErrorValue); ok && c == ctrlReturn {
+		return diag.New("unhandled error", ev.At, "%s", ev.String())
+	}
+	return nil
+}
+
+func (in *Interp) execBlock(stmts []ast.Stmt, env *Env) (ctrl, Value, error) {
+	for _, s := range stmts {
+		c, v, err := in.exec(s, env)
+		if err != nil || c != ctrlNone {
+			return c, v, err
+		}
+	}
+	return ctrlNone, nil, nil
+}
+
+func (in *Interp) exec(s ast.Stmt, env *Env) (ctrl, Value, error) {
+	switch s := s.(type) {
+	case *ast.ExprStmt:
+		v, err := in.eval(s.X, env)
+		if err != nil {
+			return ctrlNone, nil, err
+		}
+		if e, ok := v.(*ErrorValue); ok {
+			return ctrlNone, nil, diag.New("unhandled error", s.X.Pos(), "%s (handle it with ? to pass it up, or ?? to use a fallback)", e.String())
+		}
+		return ctrlNone, nil, nil
+
+	case *ast.Assign:
+		return ctrlNone, nil, in.assign(s, env)
+
+	case *ast.If:
+		ok, err := in.cond(s.Cond, env, "if")
+		if err != nil {
+			return ctrlNone, nil, err
+		}
+		if ok {
+			return in.execBlock(s.Then, env)
+		}
+		for _, el := range s.Elifs {
+			ok, err := in.cond(el.Cond, env, "elif")
+			if err != nil {
+				return ctrlNone, nil, err
+			}
+			if ok {
+				return in.execBlock(el.Body, env)
+			}
+		}
+		if s.Else != nil {
+			return in.execBlock(s.Else, env)
+		}
+		return ctrlNone, nil, nil
+
+	case *ast.While:
+		for {
+			ok, err := in.cond(s.Cond, env, "while")
+			if err != nil {
+				return ctrlNone, nil, err
+			}
+			if !ok {
+				return ctrlNone, nil, nil
+			}
+			c, v, err := in.execBlock(s.Body, env)
+			if err != nil {
+				return ctrlNone, nil, err
+			}
+			if c == ctrlBreak {
+				return ctrlNone, nil, nil
+			}
+			if c == ctrlReturn {
+				return c, v, nil
+			}
+		}
+
+	case *ast.For:
+		iter, err := in.eval(s.Iter, env)
+		if err != nil {
+			return ctrlNone, nil, err
+		}
+		items, err := iterate(iter, s.Iter.Pos())
+		if err != nil {
+			return ctrlNone, nil, err
+		}
+		for _, it := range items {
+			env.Set(s.Var, it)
+			c, v, err := in.execBlock(s.Body, env)
+			if err != nil {
+				return ctrlNone, nil, err
+			}
+			if c == ctrlBreak {
+				break
+			}
+			if c == ctrlReturn {
+				return c, v, nil
+			}
+		}
+		return ctrlNone, nil, nil
+
+	case *ast.Return:
+		if s.Value == nil {
+			return ctrlReturn, Nil{}, nil
+		}
+		v, err := in.eval(s.Value, env)
+		if err != nil {
+			return ctrlNone, nil, err
+		}
+		return ctrlReturn, v, nil
+
+	case *ast.Break:
+		return ctrlBreak, nil, nil
+	case *ast.Continue:
+		return ctrlContinue, nil, nil
+	case *ast.Pass:
+		return ctrlNone, nil, nil
+
+	case *ast.Def:
+		env.Set(s.Name, &Function{Def: s, Env: env})
+		return ctrlNone, nil, nil
+
+	case *ast.Test:
+		// Tests are collected and run by RunTests, not when the file runs.
+		return ctrlNone, nil, nil
+
+	case *ast.Assert:
+		return ctrlNone, nil, in.assert(s, env)
+
+	case *ast.Fail:
+		e := &ErrorValue{Name: s.Name, At: s.At}
+		if s.Msg != nil {
+			m, err := in.eval(s.Msg, env)
+			if err != nil {
+				return ctrlNone, nil, err
+			}
+			e.Msg = Show(m)
+		}
+		return ctrlReturn, e, nil
+
+	case *ast.Provide:
+		frame := &providerFrame{impls: map[string]ServiceImpl{}, parent: in.providers}
+		for _, l := range s.Layers {
+			name, args, err := in.layerArgs(l, env)
+			if err != nil {
+				return ctrlNone, nil, err
+			}
+			info, ok := services.Layers[name]
+			if !ok {
+				return ctrlNone, nil, rtErr(l.Pos(), "'%s' isn't a layer", name)
+			}
+			if _, dup := frame.impls[info.Service]; dup {
+				return ctrlNone, nil, rtErr(l.Pos(), "this provide already gives a layer for %s", info.Service)
+			}
+			impl, err := newLayer(name, args)
+			if err != nil {
+				return ctrlNone, nil, rtErr(l.Pos(), "%s", err.Error())
+			}
+			frame.impls[info.Service] = impl
+		}
+		saved := in.providers
+		in.providers = frame
+		c, v, err := in.execBlock(s.Body, env)
+		in.providers = saved
+		return c, v, err
+	}
+	return ctrlNone, nil, rtErr(s.Pos(), "can't run this statement yet")
+}
+
+func (in *Interp) layerArgs(l ast.Expr, env *Env) (string, []Value, error) {
+	switch x := l.(type) {
+	case *ast.Ident:
+		return x.Name, nil, nil
+	case *ast.Call:
+		id := x.Fn.(*ast.Ident)
+		args := make([]Value, len(x.Args))
+		for i, a := range x.Args {
+			v, err := in.eval(a, env)
+			if err != nil {
+				return "", nil, err
+			}
+			args[i] = v
+		}
+		return id.Name, args, nil
+	}
+	return "", nil, rtErr(l.Pos(), "provide takes layer names like MemFs")
+}
+
+func (in *Interp) cond(e ast.Expr, env *Env, what string) (bool, error) {
+	v, err := in.eval(e, env)
+	if err != nil {
+		return false, err
+	}
+	b, ok := v.(bool)
+	if !ok {
+		return false, rtErr(e.Pos(), "the %s condition must be true or false, but it is %s %s", what, TypeName(v), Repr(v))
+	}
+	return b, nil
+}
+
+// AssertError is a failed assert. The test runner shows it as a test failure.
+type AssertError struct {
+	At  token.Pos
+	Msg string
+}
+
+func (a *AssertError) Error() string { return "assertion failed: " + a.Msg }
+
+func (in *Interp) assert(s *ast.Assert, env *Env) error {
+	// For comparisons, show both sides when the assert fails.
+	if b, ok := s.Cond.(*ast.Binary); ok && isComparison(b.Op) {
+		l, err := in.eval(b.L, env)
+		if err != nil {
+			return err
+		}
+		r, err := in.eval(b.R, env)
+		if err != nil {
+			return err
+		}
+		v, err := in.binary(b.Op, l, r, b.At)
+		if err != nil {
+			return err
+		}
+		if v == true {
+			return nil
+		}
+		msg := fmt.Sprintf("%s %s %s is false", Repr(l), b.Op, Repr(r))
+		if s.Msg != nil {
+			m, err := in.eval(s.Msg, env)
+			if err != nil {
+				return err
+			}
+			msg = Show(m) + " (" + msg + ")"
+		}
+		return &AssertError{At: s.At, Msg: msg}
+	}
+	v, err := in.eval(s.Cond, env)
+	if err != nil {
+		return err
+	}
+	b, ok := v.(bool)
+	if !ok {
+		return rtErr(s.Cond.Pos(), "assert needs true or false, but got %s %s", TypeName(v), Repr(v))
+	}
+	if b {
+		return nil
+	}
+	msg := "the condition is false"
+	if s.Msg != nil {
+		m, err := in.eval(s.Msg, env)
+		if err != nil {
+			return err
+		}
+		msg = Show(m)
+	}
+	return &AssertError{At: s.At, Msg: msg}
+}
+
+func isComparison(k token.Kind) bool {
+	switch k {
+	case token.Eq, token.NotEq, token.Lt, token.LtEq, token.Gt, token.GtEq, token.In:
+		return true
+	}
+	return false
+}
+
+func (in *Interp) assign(s *ast.Assign, env *Env) error {
+	v, err := in.eval(s.Value, env)
+	if err != nil {
+		return err
+	}
+	if s.Op != token.Assign {
+		old, err := in.eval(s.Target, env)
+		if err != nil {
+			return err
+		}
+		op := map[token.Kind]token.Kind{token.PlusEq: token.Plus, token.MinusEq: token.Minus, token.StarEq: token.Star, token.SlashEq: token.Slash}[s.Op]
+		if v, err = in.binary(op, old, v, s.At); err != nil {
+			return err
+		}
+	}
+	switch t := s.Target.(type) {
+	case *ast.Ident:
+		if _, isLayer := services.Layers[t.Name]; isLayer {
+			return rtErr(t.At, "'%s' is a built-in layer name and can't be reassigned", t.Name)
+		}
+		if _, isService := services.All[t.Name]; isService {
+			return rtErr(t.At, "'%s' is a built-in service name and can't be reassigned", t.Name)
+		}
+		env.Set(t.Name, v)
+		return nil
+	case *ast.Index:
+		obj, err := in.eval(t.X, env)
+		if err != nil {
+			return err
+		}
+		idx, err := in.eval(t.Idx, env)
+		if err != nil {
+			return err
+		}
+		switch o := obj.(type) {
+		case *List:
+			i, err := listIndex(o, idx, t.At)
+			if err != nil {
+				return err
+			}
+			o.Items[i] = v
+			return nil
+		case *Map:
+			if !hashable(normKey(idx)) {
+				return rtErr(t.At, "a %s can't be a map key (use int, float, str, bool or nil)", TypeName(idx))
+			}
+			o.Set(normKey(idx), v)
+			return nil
+		}
+		return rtErr(t.At, "can't set items of a %s", TypeName(obj))
+	case *ast.Attr:
+		return rtErr(t.At, "values don't have fields you can set yet")
+	}
+	return rtErr(s.At, "can't assign to this")
+}
+
+// ---------- expressions ----------
+
+func (in *Interp) eval(e ast.Expr, env *Env) (Value, error) {
+	switch e := e.(type) {
+	case *ast.IntLit:
+		return e.Value, nil
+	case *ast.FloatLit:
+		return e.Value, nil
+	case *ast.BoolLit:
+		return e.Value, nil
+	case *ast.NilLit:
+		return Nil{}, nil
+	case *ast.StrLit:
+		var b strings.Builder
+		for _, p := range e.Parts {
+			if p.Expr == nil {
+				b.WriteString(p.Text)
+				continue
+			}
+			v, err := in.eval(p.Expr, env)
+			if err != nil {
+				return nil, err
+			}
+			b.WriteString(Show(v))
+		}
+		return b.String(), nil
+	case *ast.Ident:
+		v, ok := env.Get(e.Name)
+		if !ok {
+			return nil, rtErr(e.At, "'%s' is not defined", e.Name)
+		}
+		return v, nil
+	case *ast.ListLit:
+		l := &List{Items: make([]Value, 0, len(e.Items))}
+		for _, it := range e.Items {
+			v, err := in.eval(it, env)
+			if err != nil {
+				return nil, err
+			}
+			l.Items = append(l.Items, v)
+		}
+		return l, nil
+	case *ast.MapLit:
+		m := NewMap()
+		for _, en := range e.Entries {
+			k, err := in.eval(en.Key, env)
+			if err != nil {
+				return nil, err
+			}
+			k = normKey(k)
+			if !hashable(k) {
+				return nil, rtErr(en.Key.Pos(), "a %s can't be a map key (use int, float, str, bool or nil)", TypeName(k))
+			}
+			v, err := in.eval(en.Value, env)
+			if err != nil {
+				return nil, err
+			}
+			m.Set(k, v)
+		}
+		return m, nil
+	case *ast.Unary:
+		x, err := in.eval(e.X, env)
+		if err != nil {
+			return nil, err
+		}
+		if err := checkNotError(x, e.X.Pos()); err != nil {
+			return nil, err
+		}
+		switch e.Op {
+		case token.Minus:
+			switch n := x.(type) {
+			case int64:
+				if n == math.MinInt64 {
+					return nil, rtErr(e.At, "integer overflow")
+				}
+				return -n, nil
+			case float64:
+				return -n, nil
+			}
+			return nil, rtErr(e.At, "can't negate a %s", TypeName(x))
+		case token.Not:
+			b, ok := x.(bool)
+			if !ok {
+				return nil, rtErr(e.At, "'not' needs true or false, but got %s %s", TypeName(x), Repr(x))
+			}
+			return !b, nil
+		}
+	case *ast.Binary:
+		l, err := in.eval(e.L, env)
+		if err != nil {
+			return nil, err
+		}
+		r, err := in.eval(e.R, env)
+		if err != nil {
+			return nil, err
+		}
+		return in.binary(e.Op, l, r, e.At)
+	case *ast.Logical:
+		l, err := in.eval(e.L, env)
+		if err != nil {
+			return nil, err
+		}
+		lb, ok := l.(bool)
+		if !ok {
+			return nil, rtErr(e.L.Pos(), "'%s' needs true or false on the left, but got %s %s", e.Op, TypeName(l), Repr(l))
+		}
+		if e.Op == token.And && !lb {
+			return false, nil
+		}
+		if e.Op == token.Or && lb {
+			return true, nil
+		}
+		r, err := in.eval(e.R, env)
+		if err != nil {
+			return nil, err
+		}
+		rb, ok := r.(bool)
+		if !ok {
+			return nil, rtErr(e.R.Pos(), "'%s' needs true or false on the right, but got %s %s", e.Op, TypeName(r), Repr(r))
+		}
+		return rb, nil
+	case *ast.Coalesce:
+		l, err := in.eval(e.L, env)
+		if err != nil {
+			return nil, err
+		}
+		switch l.(type) {
+		case *ErrorValue, Nil, nil:
+			return in.eval(e.R, env)
+		}
+		return l, nil
+	case *ast.Capture:
+		return in.eval(e.X, env)
+	case *ast.Try:
+		v, err := in.eval(e.X, env)
+		if err != nil {
+			return nil, err
+		}
+		if ev, ok := v.(*ErrorValue); ok {
+			return nil, &propagate{err: ev}
+		}
+		return v, nil
+	case *ast.Index:
+		x, err := in.eval(e.X, env)
+		if err != nil {
+			return nil, err
+		}
+		idx, err := in.eval(e.Idx, env)
+		if err != nil {
+			return nil, err
+		}
+		return index(x, idx, e.At)
+	case *ast.Attr:
+		x, err := in.eval(e.X, env)
+		if err != nil {
+			return nil, err
+		}
+		return in.attr(x, e.Name, e.At)
+	case *ast.Call:
+		return in.call(e, env)
+	}
+	return nil, rtErr(e.Pos(), "can't evaluate this expression yet")
+}
+
+func checkNotError(v Value, at token.Pos) error {
+	if ev, ok := v.(*ErrorValue); ok {
+		return diag.New("unhandled error", at, "%s (handle it with ? to pass it up, or ?? to use a fallback)", ev.String())
+	}
+	return nil
+}
+
+func (in *Interp) attr(x Value, name string, at token.Pos) (Value, error) {
+	if ev, ok := x.(*ErrorValue); ok {
+		switch name {
+		case "name":
+			return ev.Name, nil
+		case "message":
+			return ev.Msg, nil
+		}
+		return nil, rtErr(at, "an error only has .name and .message, not '%s'", name)
+	}
+	switch o := x.(type) {
+	case *ServiceRef:
+		svc := services.All[o.Name]
+		m, ok := svc.Methods[name]
+		if !ok {
+			return nil, rtErr(at, "%s has no operation '%s'%s", o.Name, name, suggestService(svc))
+		}
+		return &BoundMethod{Recv: o, Name: o.Name + "." + name, Fn: func(in *Interp, at token.Pos, args []Value) (Value, error) {
+			impl := in.lookupService(o.Name)
+			if impl == nil {
+				return nil, rtErr(at, "%s isn't provided here. Wrap this code in `provide %s:` (or another %s layer: %s)",
+					o.Name, svc.Layers[len(svc.Layers)-1], o.Name, strings.Join(svc.Layers, ", "))
+			}
+			if m.Arity >= 0 && len(args) != m.Arity {
+				return nil, rtErr(at, "%s.%s takes %d argument%s but got %d", o.Name, name, m.Arity, plural(m.Arity), len(args))
+			}
+			return impl.Call(in, name, at, args)
+		}}, nil
+	}
+	if f := method(x, name); f != nil {
+		return &BoundMethod{Recv: x, Name: name, Fn: f}, nil
+	}
+	return nil, rtErr(at, "a %s has no method or field '%s'", TypeName(x), name)
+}
+
+func suggestService(s *services.Service) string {
+	var names []string
+	for n := range s.Methods {
+		names = append(names, n)
+	}
+	sortStrings(names)
+	return " (it has: " + strings.Join(names, ", ") + ")"
+}
+
+func plural(n int) string {
+	if n == 1 {
+		return ""
+	}
+	return "s"
+}
+
+func (in *Interp) call(e *ast.Call, env *Env) (Value, error) {
+	fn, err := in.eval(e.Fn, env)
+	if err != nil {
+		return nil, err
+	}
+	args := make([]Value, len(e.Args))
+	for i, a := range e.Args {
+		v, err := in.eval(a, env)
+		if err != nil {
+			return nil, err
+		}
+		args[i] = v
+	}
+	return in.CallValue(fn, args, e.At)
+}
+
+// CallValue calls any callable Nerve value.
+func (in *Interp) CallValue(fn Value, args []Value, at token.Pos) (Value, error) {
+	switch f := fn.(type) {
+	case *Function:
+		return in.callFunction(f, args, at)
+	case *Builtin:
+		return f.Fn(in, at, args)
+	case *BoundMethod:
+		return f.Fn(in, at, args)
+	case *LayerRef:
+		return &LayerCall{Name: f.Name, Args: args}, nil
+	}
+	if err := checkNotError(fn, at); err != nil {
+		return nil, err
+	}
+	return nil, rtErr(at, "a %s can't be called like a function", TypeName(fn))
+}
+
+func (in *Interp) callFunction(f *Function, args []Value, at token.Pos) (Value, error) {
+	d := f.Def
+	if len(args) != len(d.Params) {
+		return nil, rtErr(at, "%s() takes %d argument%s but got %d", d.Name, len(d.Params), plural(len(d.Params)), len(args))
+	}
+	if in.depth >= MaxDepth {
+		return nil, rtErr(at, "too much recursion (more than %d calls deep) in %s()", MaxDepth, d.Name)
+	}
+	local := NewEnv(f.Env)
+	for i, p := range d.Params {
+		if err := checkType(p.Type, args[i]); err != nil {
+			return nil, rtErr(at, "%s() expects %s to be %s, but got %s %s", d.Name, p.Name, p.Type, TypeName(args[i]), Repr(args[i]))
+		}
+		local.Set(p.Name, args[i])
+	}
+	in.depth++
+	_, v, err := in.execBlock(d.Body, local)
+	in.depth--
+	if p, ok := err.(*propagate); ok {
+		v, err = p.err, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	if v == nil {
+		v = Nil{}
+	}
+	if _, isErr := v.(*ErrorValue); !isErr && d.Ret != nil {
+		if err := checkType(d.Ret, v); err != nil {
+			return nil, rtErr(d.At, "%s() should return %s, but returned %s %s", d.Name, d.Ret, TypeName(v), Repr(v))
+		}
+	}
+	return v, nil
+}
+
+// checkType checks a value against a written type. Types it doesn't know
+// (for example ones a later version of Nerve adds) are accepted.
+func checkType(t *ast.TypeRef, v Value) error {
+	if t == nil {
+		return nil
+	}
+	got := TypeName(v)
+	switch t.Name {
+	case "any":
+		return nil
+	case "float":
+		if got == "float" || got == "int" {
+			return nil
+		}
+	case "int", "str", "bool", "nil", "list", "map", "function":
+		if got == t.Name {
+			if l, ok := v.(*List); ok && len(t.Args) == 1 {
+				for _, it := range l.Items {
+					if err := checkType(t.Args[0], it); err != nil {
+						return err
+					}
+				}
+			}
+			return nil
+		}
+	default:
+		return nil
+	}
+	return fmt.Errorf("type mismatch")
+}
+
+// ---------- operators ----------
+
+func (in *Interp) binary(op token.Kind, l, r Value, at token.Pos) (Value, error) {
+	if err := checkNotError(l, at); err != nil {
+		return nil, err
+	}
+	if err := checkNotError(r, at); err != nil {
+		return nil, err
+	}
+	switch op {
+	case token.Eq:
+		return Equal(l, r), nil
+	case token.NotEq:
+		return !Equal(l, r), nil
+	case token.Lt, token.LtEq, token.Gt, token.GtEq:
+		c, ok := compare(l, r)
+		if !ok {
+			return nil, rtErr(at, "can't compare %s with %s using '%s'", TypeName(l), TypeName(r), op)
+		}
+		switch op {
+		case token.Lt:
+			return c < 0, nil
+		case token.LtEq:
+			return c <= 0, nil
+		case token.Gt:
+			return c > 0, nil
+		default:
+			return c >= 0, nil
+		}
+	case token.In:
+		switch c := r.(type) {
+		case *List:
+			for _, it := range c.Items {
+				if Equal(it, l) {
+					return true, nil
+				}
+			}
+			return false, nil
+		case *Map:
+			_, ok := c.Get(normKey(l))
+			return ok, nil
+		case string:
+			s, ok := l.(string)
+			if !ok {
+				return nil, rtErr(at, "'in' on a str needs a str on the left, got %s", TypeName(l))
+			}
+			return strings.Contains(c, s), nil
+		}
+		return nil, rtErr(at, "'in' needs a list, map or str on the right, got %s", TypeName(r))
+	}
+
+	// arithmetic
+	switch a := l.(type) {
+	case int64:
+		switch b := r.(type) {
+		case int64:
+			return intOp(op, a, b, at)
+		case float64:
+			return floatOp(op, float64(a), b, at)
+		}
+	case float64:
+		switch b := r.(type) {
+		case int64:
+			return floatOp(op, a, float64(b), at)
+		case float64:
+			return floatOp(op, a, b, at)
+		}
+	case string:
+		if b, ok := r.(string); ok && op == token.Plus {
+			return a + b, nil
+		}
+		if n, ok := r.(int64); ok && op == token.Star {
+			if n < 0 || n > 10_000_000 {
+				return nil, rtErr(at, "can't repeat a str %d times", n)
+			}
+			return strings.Repeat(a, int(n)), nil
+		}
+	case *List:
+		if b, ok := r.(*List); ok && op == token.Plus {
+			items := make([]Value, 0, len(a.Items)+len(b.Items))
+			items = append(items, a.Items...)
+			items = append(items, b.Items...)
+			return &List{Items: items}, nil
+		}
+	}
+	return nil, rtErr(at, "can't use '%s' on %s and %s", op, TypeName(l), TypeName(r))
+}
+
+func intOp(op token.Kind, a, b int64, at token.Pos) (Value, error) {
+	switch op {
+	case token.Plus:
+		c := a + b
+		if (c > a) != (b > 0) {
+			return nil, rtErr(at, "integer overflow in %d + %d", a, b)
+		}
+		return c, nil
+	case token.Minus:
+		c := a - b
+		if (c < a) != (b > 0) {
+			return nil, rtErr(at, "integer overflow in %d - %d", a, b)
+		}
+		return c, nil
+	case token.Star:
+		if a == 0 || b == 0 {
+			return int64(0), nil
+		}
+		c := a * b
+		if c/b != a || (a == -1 && b == math.MinInt64) || (b == -1 && a == math.MinInt64) {
+			return nil, rtErr(at, "integer overflow in %d * %d", a, b)
+		}
+		return c, nil
+	case token.Slash:
+		if b == 0 {
+			return nil, rtErr(at, "division by zero")
+		}
+		if a == math.MinInt64 && b == -1 {
+			return nil, rtErr(at, "integer overflow in %d / %d", a, b)
+		}
+		return a / b, nil
+	case token.Percent:
+		if b == 0 {
+			return nil, rtErr(at, "division by zero (in %%)")
+		}
+		if b == -1 {
+			return int64(0), nil
+		}
+		return a % b, nil
+	}
+	return nil, rtErr(at, "can't use '%s' on int and int", op)
+}
+
+func floatOp(op token.Kind, a, b float64, at token.Pos) (Value, error) {
+	switch op {
+	case token.Plus:
+		return a + b, nil
+	case token.Minus:
+		return a - b, nil
+	case token.Star:
+		return a * b, nil
+	case token.Slash:
+		if b == 0 {
+			return nil, rtErr(at, "division by zero")
+		}
+		return a / b, nil
+	case token.Percent:
+		if b == 0 {
+			return nil, rtErr(at, "division by zero (in %%)")
+		}
+		return math.Mod(a, b), nil
+	}
+	return nil, rtErr(at, "can't use '%s' on floats", op)
+}
+
+func listIndex(l *List, idx Value, at token.Pos) (int, error) {
+	i, ok := idx.(int64)
+	if !ok {
+		return 0, rtErr(at, "list index must be an int, got %s", TypeName(idx))
+	}
+	n := int64(len(l.Items))
+	if i < 0 {
+		i += n
+	}
+	if i < 0 || i >= n {
+		return 0, rtErr(at, "index %d is out of range for a list of length %d", idx, n)
+	}
+	return int(i), nil
+}
+
+func index(x, idx Value, at token.Pos) (Value, error) {
+	if err := checkNotError(x, at); err != nil {
+		return nil, err
+	}
+	switch o := x.(type) {
+	case *List:
+		i, err := listIndex(o, idx, at)
+		if err != nil {
+			return nil, err
+		}
+		return o.Items[i], nil
+	case *Map:
+		v, ok := o.Get(normKey(idx))
+		if !ok {
+			return nil, rtErr(at, "key %s is not in the map (use m.get(key) to get nil instead)", Repr(idx))
+		}
+		return v, nil
+	case string:
+		i, ok := idx.(int64)
+		if !ok {
+			return nil, rtErr(at, "str index must be an int, got %s", TypeName(idx))
+		}
+		runes := []rune(o)
+		n := int64(len(runes))
+		if i < 0 {
+			i += n
+		}
+		if i < 0 || i >= n {
+			return nil, rtErr(at, "index %d is out of range for a str of length %d", idx, n)
+		}
+		return string(runes[i]), nil
+	}
+	return nil, rtErr(at, "can't index a %s", TypeName(x))
+}
+
+func iterate(v Value, at token.Pos) ([]Value, error) {
+	switch o := v.(type) {
+	case *List:
+		return append([]Value(nil), o.Items...), nil
+	case *Map:
+		return o.Keys(), nil
+	case string:
+		var out []Value
+		for _, r := range o {
+			out = append(out, string(r))
+		}
+		return out, nil
+	}
+	if err := checkNotError(v, at); err != nil {
+		return nil, err
+	}
+	return nil, rtErr(at, "can't loop over a %s", TypeName(v))
+}

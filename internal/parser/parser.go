@@ -1,0 +1,891 @@
+// Package parser builds a Nerve syntax tree from tokens.
+//
+// It is a hand-written recursive descent parser. Expressions use precedence
+// climbing, from lowest to highest:
+//
+//	or   and   not   == != < <= > >= in   ??   + -   * / %   unary -   call/index/attr/?
+//
+// `??` binds tighter than comparisons, so `f() ?? 0 == 0` means `(f() ?? 0) == 0`.
+package parser
+
+import (
+	"strconv"
+	"strings"
+
+	"github.com/ABDULRAIYAAN/nerve/internal/ast"
+	"github.com/ABDULRAIYAAN/nerve/internal/diag"
+	"github.com/ABDULRAIYAAN/nerve/internal/lexer"
+	"github.com/ABDULRAIYAAN/nerve/internal/token"
+)
+
+type parser struct {
+	toks []token.Token
+	i    int
+}
+
+// Parse lexes and parses a whole source file.
+func Parse(src string) (*ast.Program, error) {
+	toks, err := lexer.Lex(src)
+	if err != nil {
+		return nil, err
+	}
+	p := &parser{toks: toks}
+	return p.program()
+}
+
+// ParseExpr parses a single expression (used for string interpolation and the REPL).
+func ParseExpr(src string) (ast.Expr, error) {
+	toks, err := lexer.Lex(src)
+	if err != nil {
+		return nil, err
+	}
+	p := &parser{toks: toks}
+	e, err := p.expr()
+	if err != nil {
+		return nil, err
+	}
+	for p.at(token.Newline) {
+		p.next()
+	}
+	if !p.at(token.EOF) {
+		return nil, p.errHere("unexpected %s after expression", p.peek())
+	}
+	return e, nil
+}
+
+// ---------- helpers ----------
+
+func (p *parser) peek() token.Token { return p.toks[p.i] }
+
+func (p *parser) peekAt(off int) token.Token {
+	if p.i+off < len(p.toks) {
+		return p.toks[p.i+off]
+	}
+	return p.toks[len(p.toks)-1]
+}
+
+func (p *parser) at(k token.Kind) bool { return p.toks[p.i].Kind == k }
+
+func (p *parser) next() token.Token {
+	t := p.toks[p.i]
+	if p.i < len(p.toks)-1 {
+		p.i++
+	}
+	return t
+}
+
+func (p *parser) accept(k token.Kind) bool {
+	if p.at(k) {
+		p.next()
+		return true
+	}
+	return false
+}
+
+func (p *parser) expect(k token.Kind, context string) (token.Token, error) {
+	if p.at(k) {
+		return p.next(), nil
+	}
+	return token.Token{}, p.errHere("expected '%s' %s, found %s", k, context, describe(p.peek()))
+}
+
+func (p *parser) errHere(format string, args ...any) error {
+	return diag.New("syntax error", p.peek().Pos, format, args...)
+}
+
+func describe(t token.Token) string {
+	switch t.Kind {
+	case token.Newline:
+		return "end of line"
+	case token.Indent:
+		return "extra indentation"
+	case token.Dedent:
+		return "end of block"
+	}
+	return t.String()
+}
+
+// ---------- statements ----------
+
+func (p *parser) program() (*ast.Program, error) {
+	prog := &ast.Program{}
+	for !p.at(token.EOF) {
+		if p.accept(token.Newline) {
+			continue
+		}
+		if p.at(token.Indent) {
+			return nil, p.errHere("unexpected indentation")
+		}
+		s, err := p.stmt()
+		if err != nil {
+			return nil, err
+		}
+		prog.Stmts = append(prog.Stmts, s)
+	}
+	return prog, nil
+}
+
+func (p *parser) stmt() (ast.Stmt, error) {
+	switch p.peek().Kind {
+	case token.Def:
+		return p.defStmt()
+	case token.If:
+		return p.ifStmt()
+	case token.While:
+		return p.whileStmt()
+	case token.For:
+		return p.forStmt()
+	case token.Test:
+		return p.testStmt()
+	case token.Provide:
+		return p.provideStmt()
+	}
+	s, err := p.simpleStmt()
+	if err != nil {
+		return nil, err
+	}
+	if err := p.endOfStatement(); err != nil {
+		return nil, err
+	}
+	return s, nil
+}
+
+func (p *parser) endOfStatement() error {
+	if p.accept(token.Newline) || p.at(token.EOF) || p.at(token.Dedent) {
+		return nil
+	}
+	return p.errHere("expected end of line, found %s", describe(p.peek()))
+}
+
+func (p *parser) simpleStmt() (ast.Stmt, error) {
+	t := p.peek()
+	switch t.Kind {
+	case token.Return:
+		p.next()
+		if p.at(token.Newline) || p.at(token.EOF) || p.at(token.Dedent) {
+			return &ast.Return{At: t.Pos}, nil
+		}
+		v, err := p.expr()
+		if err != nil {
+			return nil, err
+		}
+		return &ast.Return{At: t.Pos, Value: v}, nil
+	case token.Break:
+		p.next()
+		return &ast.Break{At: t.Pos}, nil
+	case token.Continue:
+		p.next()
+		return &ast.Continue{At: t.Pos}, nil
+	case token.Pass:
+		p.next()
+		return &ast.Pass{At: t.Pos}, nil
+	case token.Assert:
+		p.next()
+		cond, err := p.expr()
+		if err != nil {
+			return nil, err
+		}
+		var msg ast.Expr
+		if p.accept(token.Comma) {
+			if msg, err = p.expr(); err != nil {
+				return nil, err
+			}
+		}
+		return &ast.Assert{At: t.Pos, Cond: cond, Msg: msg}, nil
+	case token.Fail:
+		p.next()
+		name, err := p.expect(token.Name, "after 'fail' (the error's name, like NotFound)")
+		if err != nil {
+			return nil, err
+		}
+		f := &ast.Fail{At: t.Pos, Name: name.Text}
+		if p.accept(token.LParen) {
+			if !p.at(token.RParen) {
+				if f.Msg, err = p.expr(); err != nil {
+					return nil, err
+				}
+			}
+			if _, err := p.expect(token.RParen, "to close the error message"); err != nil {
+				return nil, err
+			}
+		}
+		return f, nil
+	case token.Elif, token.Else:
+		return nil, p.errHere("'%s' without a matching 'if' above it", t.Kind)
+	}
+
+	x, err := p.expr()
+	if err != nil {
+		return nil, err
+	}
+	switch p.peek().Kind {
+	case token.Assign, token.PlusEq, token.MinusEq, token.StarEq, token.SlashEq:
+		op := p.next()
+		switch x.(type) {
+		case *ast.Ident, *ast.Index, *ast.Attr:
+		default:
+			return nil, diag.New("syntax error", op.Pos, "can't assign to this; the left side of '%s' must be a name, an index like xs[0] or a field like p.x", op.Kind)
+		}
+		v, err := p.expr()
+		if err != nil {
+			return nil, err
+		}
+		return &ast.Assign{At: op.Pos, Target: x, Op: op.Kind, Value: v}, nil
+	}
+	return &ast.ExprStmt{X: x}, nil
+}
+
+// block parses ':' followed by either an indented block or a single simple
+// statement on the same line (`if x: return 1`).
+func (p *parser) block(context string) ([]ast.Stmt, error) {
+	if _, err := p.expect(token.Colon, context); err != nil {
+		return nil, err
+	}
+	if !p.at(token.Newline) {
+		s, err := p.simpleStmt()
+		if err != nil {
+			return nil, err
+		}
+		if err := p.endOfStatement(); err != nil {
+			return nil, err
+		}
+		return []ast.Stmt{s}, nil
+	}
+	p.next() // newline
+	if !p.at(token.Indent) {
+		return nil, p.errHere("expected an indented block %s", context)
+	}
+	p.next()
+	var body []ast.Stmt
+	for !p.at(token.Dedent) && !p.at(token.EOF) {
+		if p.accept(token.Newline) {
+			continue
+		}
+		s, err := p.stmt()
+		if err != nil {
+			return nil, err
+		}
+		body = append(body, s)
+	}
+	p.accept(token.Dedent)
+	return body, nil
+}
+
+func (p *parser) defStmt() (ast.Stmt, error) {
+	at := p.next().Pos
+	name, err := p.expect(token.Name, "after 'def' (the function's name)")
+	if err != nil {
+		return nil, err
+	}
+	d := &ast.Def{At: at, Name: name.Text}
+	if _, err := p.expect(token.LParen, "after the function name"); err != nil {
+		return nil, err
+	}
+	for !p.at(token.RParen) {
+		pn, err := p.expect(token.Name, "for a parameter name")
+		if err != nil {
+			return nil, err
+		}
+		param := ast.Param{At: pn.Pos, Name: pn.Text}
+		if p.accept(token.Colon) {
+			if param.Type, err = p.typeRef(); err != nil {
+				return nil, err
+			}
+		}
+		for _, prev := range d.Params {
+			if prev.Name == param.Name {
+				return nil, diag.New("syntax error", pn.Pos, "parameter '%s' is listed twice", pn.Text)
+			}
+		}
+		d.Params = append(d.Params, param)
+		if !p.accept(token.Comma) {
+			break
+		}
+	}
+	if _, err := p.expect(token.RParen, "to close the parameter list"); err != nil {
+		return nil, err
+	}
+	if p.accept(token.Arrow) {
+		if d.Ret, err = p.typeRef(); err != nil {
+			return nil, err
+		}
+	}
+	for p.at(token.Needs) || p.at(token.Fails) {
+		kw := p.next()
+		list, err := p.nameList(kw.Kind)
+		if err != nil {
+			return nil, err
+		}
+		if kw.Kind == token.Needs {
+			d.Needs = append(d.Needs, list...)
+		} else {
+			d.Fails = append(d.Fails, list...)
+		}
+	}
+	if d.Body, err = p.block("after the function signature"); err != nil {
+		return nil, err
+	}
+	return d, nil
+}
+
+func (p *parser) nameList(after token.Kind) ([]string, error) {
+	var out []string
+	for {
+		n, err := p.expect(token.Name, "after '"+after.String()+"'")
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, n.Text)
+		if !p.accept(token.Comma) {
+			return out, nil
+		}
+	}
+}
+
+func (p *parser) typeRef() (*ast.TypeRef, error) {
+	var n token.Token
+	var err error
+	if p.at(token.Nil) { // allow `-> nil`
+		n = p.next()
+		n.Text = "nil"
+	} else if n, err = p.expect(token.Name, "for a type"); err != nil {
+		return nil, err
+	}
+	t := &ast.TypeRef{At: n.Pos, Name: n.Text}
+	if p.accept(token.LBracket) {
+		for {
+			a, err := p.typeRef()
+			if err != nil {
+				return nil, err
+			}
+			t.Args = append(t.Args, a)
+			if !p.accept(token.Comma) {
+				break
+			}
+		}
+		if _, err := p.expect(token.RBracket, "to close the type"); err != nil {
+			return nil, err
+		}
+	}
+	return t, nil
+}
+
+func (p *parser) ifStmt() (ast.Stmt, error) {
+	at := p.next().Pos
+	cond, err := p.expr()
+	if err != nil {
+		return nil, err
+	}
+	s := &ast.If{At: at, Cond: cond}
+	if s.Then, err = p.block("after the if condition"); err != nil {
+		return nil, err
+	}
+	for p.at(token.Elif) {
+		p.next()
+		c, err := p.expr()
+		if err != nil {
+			return nil, err
+		}
+		body, err := p.block("after the elif condition")
+		if err != nil {
+			return nil, err
+		}
+		s.Elifs = append(s.Elifs, ast.Elif{Cond: c, Body: body})
+	}
+	if p.accept(token.Else) {
+		if s.Else, err = p.block("after 'else'"); err != nil {
+			return nil, err
+		}
+	}
+	return s, nil
+}
+
+func (p *parser) whileStmt() (ast.Stmt, error) {
+	at := p.next().Pos
+	cond, err := p.expr()
+	if err != nil {
+		return nil, err
+	}
+	body, err := p.block("after the while condition")
+	if err != nil {
+		return nil, err
+	}
+	return &ast.While{At: at, Cond: cond, Body: body}, nil
+}
+
+func (p *parser) forStmt() (ast.Stmt, error) {
+	at := p.next().Pos
+	v, err := p.expect(token.Name, "after 'for' (the loop variable)")
+	if err != nil {
+		return nil, err
+	}
+	if _, err := p.expect(token.In, "after the loop variable"); err != nil {
+		return nil, err
+	}
+	iter, err := p.expr()
+	if err != nil {
+		return nil, err
+	}
+	body, err := p.block("after the for loop header")
+	if err != nil {
+		return nil, err
+	}
+	return &ast.For{At: at, Var: v.Text, Iter: iter, Body: body}, nil
+}
+
+func (p *parser) testStmt() (ast.Stmt, error) {
+	at := p.next().Pos
+	name, err := p.expect(token.String, "after 'test' (the test's name in quotes)")
+	if err != nil {
+		return nil, err
+	}
+	body, err := p.block("after the test name")
+	if err != nil {
+		return nil, err
+	}
+	return &ast.Test{At: at, Name: strings.ReplaceAll(name.Text, string(lexer.LiteralBrace), "{"), Body: body}, nil
+}
+
+func (p *parser) provideStmt() (ast.Stmt, error) {
+	at := p.next().Pos
+	s := &ast.Provide{At: at}
+	for {
+		l, err := p.postfix()
+		if err != nil {
+			return nil, err
+		}
+		switch x := l.(type) {
+		case *ast.Ident:
+		case *ast.Call:
+			if _, ok := x.Fn.(*ast.Ident); !ok {
+				return nil, diag.New("syntax error", l.Pos(), "provide takes layer names like MemFs or FixedClock(1000)")
+			}
+		default:
+			return nil, diag.New("syntax error", l.Pos(), "provide takes layer names like MemFs or FixedClock(1000)")
+		}
+		s.Layers = append(s.Layers, l)
+		if !p.accept(token.Comma) {
+			break
+		}
+	}
+	var err error
+	if s.Body, err = p.block("after the provided layers"); err != nil {
+		return nil, err
+	}
+	return s, nil
+}
+
+// ---------- expressions ----------
+
+func (p *parser) expr() (ast.Expr, error) { return p.or() }
+
+func (p *parser) coalesce() (ast.Expr, error) {
+	l, err := p.additive()
+	if err != nil {
+		return nil, err
+	}
+	for p.at(token.Coalesce) {
+		op := p.next()
+		r, err := p.additive()
+		if err != nil {
+			return nil, err
+		}
+		l = &ast.Coalesce{At: op.Pos, L: l, R: r}
+	}
+	return l, nil
+}
+
+func (p *parser) or() (ast.Expr, error) {
+	l, err := p.and()
+	if err != nil {
+		return nil, err
+	}
+	for p.at(token.Or) {
+		op := p.next()
+		r, err := p.and()
+		if err != nil {
+			return nil, err
+		}
+		l = &ast.Logical{At: op.Pos, Op: token.Or, L: l, R: r}
+	}
+	return l, nil
+}
+
+func (p *parser) and() (ast.Expr, error) {
+	l, err := p.not()
+	if err != nil {
+		return nil, err
+	}
+	for p.at(token.And) {
+		op := p.next()
+		r, err := p.not()
+		if err != nil {
+			return nil, err
+		}
+		l = &ast.Logical{At: op.Pos, Op: token.And, L: l, R: r}
+	}
+	return l, nil
+}
+
+func (p *parser) not() (ast.Expr, error) {
+	if p.at(token.Not) {
+		op := p.next()
+		x, err := p.not()
+		if err != nil {
+			return nil, err
+		}
+		return &ast.Unary{At: op.Pos, Op: token.Not, X: x}, nil
+	}
+	return p.comparison()
+}
+
+func (p *parser) comparison() (ast.Expr, error) {
+	l, err := p.coalesce()
+	if err != nil {
+		return nil, err
+	}
+	for {
+		k := p.peek().Kind
+		isNotIn := k == token.Not && p.peekAt(1).Kind == token.In
+		switch k {
+		case token.Eq, token.NotEq, token.Lt, token.LtEq, token.Gt, token.GtEq, token.In:
+		default:
+			if !isNotIn {
+				return l, nil
+			}
+		}
+		op := p.next()
+		if isNotIn {
+			p.next() // in
+		}
+		r, err := p.coalesce()
+		if err != nil {
+			return nil, err
+		}
+		if isNotIn {
+			l = &ast.Unary{At: op.Pos, Op: token.Not, X: &ast.Binary{At: op.Pos, Op: token.In, L: l, R: r}}
+		} else {
+			l = &ast.Binary{At: op.Pos, Op: op.Kind, L: l, R: r}
+		}
+	}
+}
+
+func (p *parser) additive() (ast.Expr, error) {
+	l, err := p.multiplicative()
+	if err != nil {
+		return nil, err
+	}
+	for p.at(token.Plus) || p.at(token.Minus) {
+		op := p.next()
+		r, err := p.multiplicative()
+		if err != nil {
+			return nil, err
+		}
+		l = &ast.Binary{At: op.Pos, Op: op.Kind, L: l, R: r}
+	}
+	return l, nil
+}
+
+func (p *parser) multiplicative() (ast.Expr, error) {
+	l, err := p.unary()
+	if err != nil {
+		return nil, err
+	}
+	for p.at(token.Star) || p.at(token.Slash) || p.at(token.Percent) {
+		op := p.next()
+		r, err := p.unary()
+		if err != nil {
+			return nil, err
+		}
+		l = &ast.Binary{At: op.Pos, Op: op.Kind, L: l, R: r}
+	}
+	return l, nil
+}
+
+// callPos is where a call's errors should point: the function's name.
+func callPos(fn ast.Expr) token.Pos {
+	if a, ok := fn.(*ast.Attr); ok {
+		return a.At
+	}
+	return fn.Pos()
+}
+
+func (p *parser) unary() (ast.Expr, error) {
+	if p.at(token.TryKw) {
+		op := p.next()
+		x, err := p.unary()
+		if err != nil {
+			return nil, err
+		}
+		return &ast.Capture{At: op.Pos, X: x}, nil
+	}
+	if p.at(token.Minus) {
+		op := p.next()
+		x, err := p.unary()
+		if err != nil {
+			return nil, err
+		}
+		return &ast.Unary{At: op.Pos, Op: token.Minus, X: x}, nil
+	}
+	return p.postfix()
+}
+
+func (p *parser) postfix() (ast.Expr, error) {
+	x, err := p.primary()
+	if err != nil {
+		return nil, err
+	}
+	for {
+		switch p.peek().Kind {
+		case token.LParen:
+			at := p.next().Pos
+			var args []ast.Expr
+			for !p.at(token.RParen) {
+				a, err := p.expr()
+				if err != nil {
+					return nil, err
+				}
+				args = append(args, a)
+				if !p.accept(token.Comma) {
+					break
+				}
+			}
+			if _, err := p.expect(token.RParen, "to close the call"); err != nil {
+				return nil, err
+			}
+			_ = at
+			x = &ast.Call{At: callPos(x), Fn: x, Args: args}
+		case token.LBracket:
+			at := p.next().Pos
+			idx, err := p.expr()
+			if err != nil {
+				return nil, err
+			}
+			if _, err := p.expect(token.RBracket, "to close the index"); err != nil {
+				return nil, err
+			}
+			x = &ast.Index{At: at, X: x, Idx: idx}
+		case token.Dot:
+			p.next()
+			n, err := p.expect(token.Name, "after '.'")
+			if err != nil {
+				return nil, err
+			}
+			x = &ast.Attr{At: n.Pos, X: x, Name: n.Text}
+		case token.Question:
+			at := p.next().Pos
+			x = &ast.Try{At: at, X: x}
+		default:
+			return x, nil
+		}
+	}
+}
+
+func (p *parser) primary() (ast.Expr, error) {
+	t := p.peek()
+	switch t.Kind {
+	case token.Name:
+		p.next()
+		return &ast.Ident{At: t.Pos, Name: t.Text}, nil
+	case token.Int:
+		p.next()
+		v, err := strconv.ParseInt(t.Text, 10, 64)
+		if err != nil {
+			return nil, diag.New("syntax error", t.Pos, "the number %s is too big for an int", t.Text)
+		}
+		return &ast.IntLit{At: t.Pos, Value: v}, nil
+	case token.Float:
+		p.next()
+		v, err := strconv.ParseFloat(t.Text, 64)
+		if err != nil {
+			return nil, diag.New("syntax error", t.Pos, "bad float %s", t.Text)
+		}
+		return &ast.FloatLit{At: t.Pos, Value: v}, nil
+	case token.String:
+		p.next()
+		return p.stringLit(t)
+	case token.True, token.False:
+		p.next()
+		return &ast.BoolLit{At: t.Pos, Value: t.Kind == token.True}, nil
+	case token.Nil:
+		p.next()
+		return &ast.NilLit{At: t.Pos}, nil
+	case token.LParen:
+		p.next()
+		x, err := p.expr()
+		if err != nil {
+			return nil, err
+		}
+		if _, err := p.expect(token.RParen, "to close the parenthesis"); err != nil {
+			return nil, err
+		}
+		return x, nil
+	case token.LBracket:
+		p.next()
+		l := &ast.ListLit{At: t.Pos}
+		for !p.at(token.RBracket) {
+			item, err := p.expr()
+			if err != nil {
+				return nil, err
+			}
+			l.Items = append(l.Items, item)
+			if !p.accept(token.Comma) {
+				break
+			}
+		}
+		if _, err := p.expect(token.RBracket, "to close the list"); err != nil {
+			return nil, err
+		}
+		return l, nil
+	case token.LBrace:
+		p.next()
+		m := &ast.MapLit{At: t.Pos}
+		for !p.at(token.RBrace) {
+			k, err := p.expr()
+			if err != nil {
+				return nil, err
+			}
+			if _, err := p.expect(token.Colon, "between a map key and its value"); err != nil {
+				return nil, err
+			}
+			v, err := p.expr()
+			if err != nil {
+				return nil, err
+			}
+			m.Entries = append(m.Entries, ast.MapEntry{Key: k, Value: v})
+			if !p.accept(token.Comma) {
+				break
+			}
+		}
+		if _, err := p.expect(token.RBrace, "to close the map"); err != nil {
+			return nil, err
+		}
+		return m, nil
+	}
+	return nil, p.errHere("expected an expression, found %s", describe(t))
+}
+
+// stringLit splits "hi {name}!" into text and expression parts.
+func (p *parser) stringLit(t token.Token) (ast.Expr, error) {
+	s := &ast.StrLit{At: t.Pos}
+	runes := []rune(t.Text)
+	var text strings.Builder
+	flush := func() {
+		if text.Len() > 0 {
+			s.Parts = append(s.Parts, ast.StrPart{Text: text.String()})
+			text.Reset()
+		}
+	}
+	for i := 0; i < len(runes); i++ {
+		r := runes[i]
+		if r == lexer.LiteralBrace {
+			text.WriteRune('{')
+			continue
+		}
+		if r != '{' {
+			text.WriteRune(r)
+			continue
+		}
+		depth := 1
+		j := i + 1
+		for ; j < len(runes); j++ {
+			if runes[j] == '{' {
+				depth++
+			} else if runes[j] == '}' {
+				depth--
+				if depth == 0 {
+					break
+				}
+			}
+		}
+		if j >= len(runes) {
+			return nil, diag.New("syntax error", t.Pos, "'{' in this string is never closed; write \\{ for a literal brace")
+		}
+		inner := strings.TrimSpace(string(runes[i+1 : j]))
+		if inner == "" {
+			return nil, diag.New("syntax error", t.Pos, "empty {} in string; write \\{ for a literal brace")
+		}
+		e, err := ParseExpr(inner)
+		if err != nil {
+			if de, ok := err.(*diag.Error); ok {
+				return nil, diag.New("syntax error", t.Pos, "inside {%s} in this string: %s", inner, de.Msg)
+			}
+			return nil, err
+		}
+		shiftPos(e, t.Pos)
+		flush()
+		s.Parts = append(s.Parts, ast.StrPart{Expr: e})
+		i = j
+	}
+	flush()
+	return s, nil
+}
+
+// shiftPos points every node of an interpolated expression at its string, so
+// runtime errors inside "{...}" show the right line.
+func shiftPos(e ast.Expr, at token.Pos) {
+	switch x := e.(type) {
+	case *ast.Ident:
+		x.At = at
+	case *ast.IntLit:
+		x.At = at
+	case *ast.FloatLit:
+		x.At = at
+	case *ast.StrLit:
+		x.At = at
+		for _, part := range x.Parts {
+			if part.Expr != nil {
+				shiftPos(part.Expr, at)
+			}
+		}
+	case *ast.BoolLit:
+		x.At = at
+	case *ast.NilLit:
+		x.At = at
+	case *ast.ListLit:
+		x.At = at
+		for _, it := range x.Items {
+			shiftPos(it, at)
+		}
+	case *ast.MapLit:
+		x.At = at
+		for _, en := range x.Entries {
+			shiftPos(en.Key, at)
+			shiftPos(en.Value, at)
+		}
+	case *ast.Unary:
+		x.At = at
+		shiftPos(x.X, at)
+	case *ast.Binary:
+		x.At = at
+		shiftPos(x.L, at)
+		shiftPos(x.R, at)
+	case *ast.Logical:
+		x.At = at
+		shiftPos(x.L, at)
+		shiftPos(x.R, at)
+	case *ast.Coalesce:
+		x.At = at
+		shiftPos(x.L, at)
+		shiftPos(x.R, at)
+	case *ast.Call:
+		x.At = at
+		shiftPos(x.Fn, at)
+		for _, a := range x.Args {
+			shiftPos(a, at)
+		}
+	case *ast.Index:
+		x.At = at
+		shiftPos(x.X, at)
+		shiftPos(x.Idx, at)
+	case *ast.Attr:
+		x.At = at
+		shiftPos(x.X, at)
+	case *ast.Try:
+		x.At = at
+		shiftPos(x.X, at)
+	case *ast.Capture:
+		x.At = at
+		shiftPos(x.X, at)
+	}
+}

@@ -1,0 +1,32 @@
+# Roadmap
+
+Each item is one build. Items are done in order, top to bottom. An item is only
+checked off when it has tests and every existing test still passes.
+
+## Done
+
+- [x] Lexer with Python-style indentation, strings with `{interpolation}`, comments
+- [x] Parser: functions, if/elif/else, while, for, lists, maps, operators, assignment
+- [x] Tree-walking interpreter with closures, strict booleans and overflow checks
+- [x] `test "name":` blocks, `assert` that shows both sides, `nerve test` runner
+- [x] Services and layers: `needs`, `provide`, `Fs`, `Clock`, `Random`, `Env`
+- [x] Errors: `fails`, `fail`, `?`, `??`, `try`, `.name` / `.message`
+- [x] Checker: needs, fails, undefined names (with "did you mean"), break/return placement
+- [x] Runtime type checks for annotated parameters and return values
+
+## Next
+
+- [ ] Property tests: `test "name" for x in ints(0, 1000):` runs many random inputs and shrinks a failure to the smallest example, printing a seed to replay it
+- [ ] User-defined services: `service Users:` with method signatures, and `layer FakeUsers for Users:` implementations that `provide` can swap in
+- [ ] Lambdas: `lambda x: x * 2`, so `xs.map(lambda x: x + 1)` works
+- [ ] Structs: `struct User:` with typed fields, `User(name="Ada", age=36)`, field access and update
+- [ ] `match` on values, error names and struct shapes
+- [ ] Interactive REPL: `nerve` with no file
+- [ ] Static type checking of annotations (catch `add(1, "2")` before running)
+- [ ] Bytecode compiler and stack VM, with a benchmark against the tree-walker
+- [ ] Browser playground: Nerve compiled to WebAssembly, hosted on Vercel
+- [ ] `nerve fmt`: one standard format for all Nerve code
+- [ ] Modules: `import config` from another `.nrv` file
+- [ ] VS Code extension with syntax highlighting
+- [ ] Structured concurrency: `race` and `parallel` blocks with a deterministic test scheduler
+- [ ] Docs site with a guide and every built-in
