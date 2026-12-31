@@ -31,6 +31,7 @@ Usage:
   nerve test [file or folder] [-k name] [--seed n] [--cases n]
                                     run test blocks (default: this folder)
   nerve check [file or folder]      find mistakes without running anything
+  nerve                             start the interactive prompt (also: nerve repl)
   nerve version                     print the version
 `
 
@@ -42,10 +43,17 @@ func main() {
 
 func run(args []string) int {
 	if len(args) == 0 {
+		if stdinIsTerminal() {
+			repl(os.Stdin, os.Stdout, true)
+			return 0
+		}
 		fmt.Printf(usage, version)
 		return 0
 	}
 	switch args[0] {
+	case "repl":
+		repl(os.Stdin, os.Stdout, stdinIsTerminal())
+		return 0
 	case "run":
 		if len(args) < 2 {
 			fmt.Fprintln(os.Stderr, "nerve run: which file? e.g. nerve run hello.nrv")
@@ -300,6 +308,11 @@ func plural(n int) string {
 		return ""
 	}
 	return "s"
+}
+
+func stdinIsTerminal() bool {
+	fi, err := os.Stdin.Stat()
+	return err == nil && fi.Mode()&os.ModeCharDevice != 0
 }
 
 func isTerminal() bool {

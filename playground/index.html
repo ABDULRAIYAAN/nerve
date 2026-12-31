@@ -1,0 +1,328 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Nerve playground</title>
+<meta name="description" content="Try Nerve in your browser: a small language where every function says what it touches.">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%230e110f'/%3E%3Cpath d='M7 22 L12 10 L16 19 L20 13 L25 22' fill='none' stroke='%23d4f25c' stroke-width='2.6' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E">
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/@fontsource/jetbrains-mono@5.0.20/400.css">
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/@fontsource/jetbrains-mono@5.0.20/600.css">
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/@fontsource/space-grotesk@5.0.18/500.css">
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/@fontsource/space-grotesk@5.0.18/700.css">
+<style>
+  :root {
+    --bg: #0e110f;
+    --panel: #141815;
+    --panel-2: #1a1f1b;
+    --line: #262d27;
+    --ink: #e8ece6;
+    --muted: #8a948b;
+    --accent: #d4f25c;
+    --accent-dim: #9db43f;
+    --red: #ff7a6b;
+    --kw: #d4f25c;
+    --str: #f2c46d;
+    --num: #7fd4ff;
+    --com: #5f6a60;
+    --fn: #b9e6c4;
+    --svc: #ff9fd0;
+    --mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    --sans: "Space Grotesk", system-ui, -apple-system, "Segoe UI", sans-serif;
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; height: 100%; background: var(--bg); color: var(--ink); }
+  body { font-family: var(--sans); display: flex; flex-direction: column; min-height: 100vh; }
+  pre, textarea, code, .gutter, .output { font-variant-ligatures: none; font-feature-settings: "liga" 0, "calt" 0; }
+
+  header {
+    display: flex; align-items: center; gap: 18px; flex-wrap: wrap;
+    padding: 18px 24px; border-bottom: 1px solid var(--line);
+  }
+  .brand { display: flex; align-items: center; gap: 12px; }
+  .brand svg { width: 30px; height: 30px; }
+  .brand h1 { margin: 0; font-size: 22px; font-weight: 700; letter-spacing: -0.02em; }
+  .tagline { color: var(--muted); font-size: 14px; flex: 1 1 260px; }
+  .tagline b { color: var(--ink); font-weight: 500; }
+  .links a { color: var(--muted); font-size: 14px; text-decoration: none; border-bottom: 1px solid var(--line); padding-bottom: 1px; }
+  .links a:hover { color: var(--accent); border-color: var(--accent); }
+
+  .toolbar {
+    display: flex; align-items: center; gap: 10px; flex-wrap: wrap;
+    padding: 12px 24px; border-bottom: 1px solid var(--line);
+  }
+  select, button {
+    font-family: var(--mono); font-size: 13px; color: var(--ink);
+    background: transparent; border: 1px solid var(--line); border-radius: 8px;
+    padding: 8px 14px; cursor: pointer; transition: border-color .15s, color .15s, transform .1s;
+  }
+  select { padding-right: 36px; appearance: none;
+    background-image: linear-gradient(45deg, transparent 50%, var(--muted) 50%), linear-gradient(135deg, var(--muted) 50%, transparent 50%);
+    background-position: calc(100% - 16px) 52%, calc(100% - 11px) 52%; background-size: 5px 5px; background-repeat: no-repeat; }
+  select option { background: var(--panel); }
+  button:hover, select:hover { border-color: var(--accent-dim); color: var(--accent); }
+  button:active { transform: translateY(1px); }
+  button.primary { border-color: var(--accent); color: var(--accent); }
+  button:disabled { opacity: .45; cursor: wait; }
+  .kbd { color: var(--muted); font-family: var(--mono); font-size: 12px; margin-left: auto; }
+  .status { font-family: var(--mono); font-size: 12px; color: var(--muted); display: flex; align-items: center; gap: 8px; }
+  .dot { width: 7px; height: 7px; border-radius: 50%; background: var(--muted); }
+  .dot.ready { background: var(--accent); box-shadow: 0 0 0 0 rgba(212,242,92,.5); animation: pulse 2.4s ease-out infinite; }
+  .dot.busy { background: var(--str); }
+  @keyframes pulse { 0% { box-shadow: 0 0 0 0 rgba(212,242,92,.45); } 70% { box-shadow: 0 0 0 8px rgba(212,242,92,0); } 100% { box-shadow: 0 0 0 0 rgba(212,242,92,0); } }
+
+  main { flex: 1; display: grid; grid-template-columns: 1.15fr 1fr; min-height: 0; }
+  .pane { display: flex; flex-direction: column; min-height: 0; min-width: 0; }
+  .pane + .pane { border-left: 1px solid var(--line); }
+  .pane-head {
+    font-family: var(--mono); font-size: 12px; color: var(--muted); text-transform: lowercase;
+    padding: 10px 16px; border-bottom: 1px solid var(--line); display: flex; justify-content: space-between;
+  }
+
+  .editor { position: relative; flex: 1; display: flex; min-height: 360px; background: var(--panel); overflow: hidden; }
+  .gutter {
+    font-family: var(--mono); font-size: 14px; line-height: 1.6; color: var(--com);
+    padding: 14px 10px 14px 14px; text-align: right; user-select: none; white-space: pre;
+    border-right: 1px solid var(--line); min-width: 46px; overflow: hidden;
+  }
+  .code { position: relative; flex: 1; overflow: auto; }
+  .code pre, .code textarea {
+    margin: 0; padding: 14px 16px; font-family: var(--mono); font-size: 14px; line-height: 1.6;
+    white-space: pre; tab-size: 4; border: 0; min-height: 100%; min-width: 100%;
+  }
+  .code pre { position: absolute; inset: 0; pointer-events: none; color: var(--ink); width: max-content; }
+  .code textarea {
+    position: relative; display: block; width: 100%; height: 100%; resize: none; outline: none;
+    background: transparent; color: transparent; caret-color: var(--accent); overflow: hidden;
+  }
+  .code textarea::selection { background: rgba(212,242,92,.22); color: transparent; }
+  .t-kw { color: var(--kw); }
+  .t-str { color: var(--str); }
+  .t-num { color: var(--num); }
+  .t-com { color: var(--com); font-style: italic; }
+  .t-fn { color: var(--fn); }
+  .t-svc { color: var(--svc); }
+  .t-type { color: #9fc9a8; }
+
+  .output {
+    flex: 1; margin: 0; padding: 14px 16px; overflow: auto; background: var(--bg);
+    font-family: var(--mono); font-size: 13.5px; line-height: 1.6; white-space: pre-wrap; word-break: break-word;
+  }
+  .output .pass { color: var(--accent); }
+  .output .fail, .output .err { color: var(--red); }
+  .output .dim { color: var(--muted); }
+  .output .caret { color: var(--red); }
+  .hint { color: var(--muted); }
+
+  footer { padding: 14px 24px; border-top: 1px solid var(--line); color: var(--muted); font-size: 13px; display: flex; gap: 16px; flex-wrap: wrap; }
+  footer code { font-family: var(--mono); color: var(--ink); }
+
+  @media (max-width: 860px) {
+    main { display: flex; flex-direction: column; flex: none; }
+    .pane { flex: none; }
+    .pane + .pane { border-left: 0; border-top: 1px solid var(--line); }
+    .editor { flex: none; height: 52vh; min-height: 280px; }
+    .output { flex: none; min-height: 240px; max-height: none; }
+    .toolbar { gap: 8px; }
+    select, button { padding: 8px 12px; }
+    .kbd { display: none; }
+    header, .toolbar, footer { padding-left: 16px; padding-right: 16px; }
+  }
+  @media (prefers-reduced-motion: reduce) { .dot.ready { animation: none; } }
+</style>
+</head>
+<body>
+<header>
+  <div class="brand">
+    <svg viewBox="0 0 32 32" aria-hidden="true"><rect width="32" height="32" rx="7" fill="#1a1f1b"/><path d="M7 22 L12 10 L16 19 L20 13 L25 22" fill="none" stroke="#d4f25c" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"/></svg>
+    <h1>nerve</h1>
+  </div>
+  <div class="tagline">A small language where <b>every function says what it touches</b>. Runs here in your browser.</div>
+  <nav class="links"><a href="https://github.com/ABDULRAIYAAN/nerve" target="_blank" rel="noopener">source on GitHub</a></nav>
+</header>
+
+<div class="toolbar">
+  <select id="example" aria-label="Example program"></select>
+  <button id="run" class="primary" disabled>run</button>
+  <button id="test" disabled>test</button>
+  <button id="check" disabled>check</button>
+  <span class="status"><span id="dot" class="dot"></span><span id="status">loading nerve</span></span>
+  <span class="kbd">ctrl + enter to run</span>
+</div>
+
+<main>
+  <section class="pane">
+    <div class="pane-head"><span>main.nrv</span><span id="pos">1:1</span></div>
+    <div class="editor">
+      <div class="gutter" id="gutter">1</div>
+      <div class="code" id="codewrap">
+        <pre id="hl" aria-hidden="true"></pre>
+        <textarea id="src" spellcheck="false" autocapitalize="off" autocomplete="off" autocorrect="off" aria-label="Nerve code"></textarea>
+      </div>
+    </div>
+  </section>
+  <section class="pane">
+    <div class="pane-head"><span>output</span><span id="took"></span></div>
+    <pre class="output" id="out"><span class="hint">Pick an example or write your own, then press run or test.
+The file system here is in memory, so nothing touches your computer.</span></pre>
+  </section>
+</main>
+
+<footer>
+  <span><code>needs</code> lists what a function touches</span>
+  <span><code>provide</code> swaps in fakes for tests</span>
+  <span><code>fails</code> lists its errors</span>
+  <span><code>test ... for x in ints(0, 100)</code> tries many inputs</span>
+</footer>
+
+<script src="wasm_exec.js"></script>
+<script>
+const EXAMPLES = /*EXAMPLES*/{};
+
+const $ = (id) => document.getElementById(id);
+const src = $("src"), hl = $("hl"), gutter = $("gutter"), out = $("out");
+const buttons = ["run", "test", "check"].map($);
+
+const KEYWORDS = new Set("def return if elif else while for in break continue pass true false nil and or not test assert needs fails fail try lambda provide service layer as struct match case".split(" "));
+const SERVICES = new Set(["Fs", "Clock", "Random", "Env"]);
+const TYPES = new Set(["int", "float", "str", "bool", "list", "map", "any", "function"]);
+
+function esc(s) { return s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;"); }
+
+function highlight(code) {
+  const re = /(#[^\n]*)|("(?:\\.|[^"\\\n])*"?)|(\b\d[\d_]*(?:\.\d+)?\b)|([A-Za-z_][A-Za-z0-9_]*)|([\s\S])/g;
+  let html = "", m;
+  while ((m = re.exec(code))) {
+    if (m[1]) html += `<span class="t-com">${esc(m[1])}</span>`;
+    else if (m[2]) html += `<span class="t-str">${esc(m[2])}</span>`;
+    else if (m[3]) html += `<span class="t-num">${m[3]}</span>`;
+    else if (m[4]) {
+      const w = m[4];
+      const next = code.slice(re.lastIndex).match(/^\s*\(/);
+      if (KEYWORDS.has(w)) html += `<span class="t-kw">${w}</span>`;
+      else if (SERVICES.has(w)) html += `<span class="t-svc">${w}</span>`;
+      else if (TYPES.has(w)) html += `<span class="t-type">${w}</span>`;
+      else if (next) html += `<span class="t-fn">${w}</span>`;
+      else html += w;
+    } else html += esc(m[5]);
+  }
+  return html + "\n";
+}
+
+function refresh() {
+  hl.innerHTML = highlight(src.value);
+  const lines = src.value.split("\n").length;
+  let g = "";
+  for (let i = 1; i <= lines; i++) g += i + "\n";
+  gutter.textContent = g;
+  // grow the textarea so the wrapper scrolls both layers together
+  src.style.height = "0px";
+  src.style.height = Math.max(src.scrollHeight, $("codewrap").clientHeight) + "px";
+  src.style.width = "0px";
+  src.style.width = Math.max(src.scrollWidth, $("codewrap").clientWidth) + "px";
+  updatePos();
+}
+function updatePos() {
+  const before = src.value.slice(0, src.selectionStart).split("\n");
+  $("pos").textContent = before.length + ":" + (before[before.length - 1].length + 1);
+}
+$("codewrap").addEventListener("scroll", () => { gutter.scrollTop = $("codewrap").scrollTop; });
+src.addEventListener("input", refresh);
+src.addEventListener("click", updatePos);
+src.addEventListener("keyup", updatePos);
+
+src.addEventListener("keydown", (e) => {
+  if ((e.ctrlKey || e.metaKey) && e.key === "Enter") { e.preventDefault(); go("run"); return; }
+  const start = src.selectionStart, end = src.selectionEnd, v = src.value;
+  if (e.key === "Tab") {
+    e.preventDefault();
+    if (e.shiftKey) {
+      const ls = v.lastIndexOf("\n", start - 1) + 1;
+      const n = v.slice(ls, ls + 4).match(/^ */)[0].length;
+      src.setRangeText("", ls, ls + n, "preserve");
+      src.selectionStart = src.selectionEnd = Math.max(ls, start - n);
+    } else {
+      src.setRangeText("    ", start, end, "end");
+    }
+    refresh();
+  } else if (e.key === "Enter") {
+    e.preventDefault();
+    const ls = v.lastIndexOf("\n", start - 1) + 1;
+    const line = v.slice(ls, start);
+    let indent = line.match(/^ */)[0];
+    if (/:\s*(#.*)?$/.test(line)) indent += "    ";
+    src.setRangeText("\n" + indent, start, end, "end");
+    refresh();
+  }
+});
+
+function colorize(text) {
+  return esc(text).split("\n").map((l) => {
+    if (/^\s*PASS\b/.test(l)) return `<span class="pass">${l}</span>`;
+    if (/^\s*FAIL\b/.test(l)) return `<span class="fail">${l}</span>`;
+    if (/^\s*(syntax error|check error|runtime error|unhandled error|assertion failed|test failed)\b/.test(l)) return `<span class="err">${l}</span>`;
+    if (/^\s*\|\s*\^\s*$/.test(l) || /^\s*\|\s+\^/.test(l)) return l.replace("^", '<span class="caret">^</span>');
+    if (/^\s*(-->|\(shrunk|\d+ passed)/.test(l) || /^\s*\|\s*$/.test(l)) return `<span class="dim">${l}</span>`;
+    return l;
+  }).join("\n");
+}
+
+let busy = false;
+async function go(mode) {
+  if (busy || typeof nerveRun !== "function") return;
+  busy = true;
+  buttons.forEach((b) => (b.disabled = true));
+  $("dot").className = "dot busy";
+  $("status").textContent = mode === "test" ? "testing" : mode === "check" ? "checking" : "running";
+  const t0 = performance.now();
+  try {
+    const seed = Math.floor(Math.random() * 1e6);
+    const r = await nerveRun(src.value, mode, seed);
+    const text = r.output === "" ? (r.ok ? "(no output)" : "") : r.output;
+    out.innerHTML = colorize(text);
+    $("took").textContent = Math.round(performance.now() - t0) + " ms";
+  } catch (err) {
+    out.innerHTML = `<span class="err">${esc(String(err))}</span>`;
+  }
+  busy = false;
+  buttons.forEach((b) => (b.disabled = false));
+  $("dot").className = "dot ready";
+  $("status").textContent = "ready";
+}
+buttons.forEach((b) => b.addEventListener("click", () => go(b.id)));
+
+const select = $("example");
+const ORDER = ["config", "services", "properties", "errors", "structs", "clock", "hello"];
+const LABELS = { hello: "hello: the basics", config: "needs and provide", services: "your own services", properties: "property tests", errors: "errors with fails", structs: "structs and match", clock: "testing with time" };
+const names = ORDER.filter((n) => EXAMPLES[n]).concat(Object.keys(EXAMPLES).filter((n) => !ORDER.includes(n)));
+for (const n of names) {
+  const o = document.createElement("option");
+  o.value = n; o.textContent = LABELS[n] || n;
+  select.appendChild(o);
+}
+function load(name) {
+  src.value = EXAMPLES[name] || "";
+  refresh();
+  $("codewrap").scrollTop = 0;
+}
+select.addEventListener("change", () => load(select.value));
+load(names[0] || "");
+window.addEventListener("resize", refresh);
+
+(async () => {
+  try {
+    const go = new Go();
+    const res = await WebAssembly.instantiateStreaming(fetch("nerve.wasm"), go.importObject)
+      .catch(async () => WebAssembly.instantiate(await (await fetch("nerve.wasm")).arrayBuffer(), go.importObject));
+    go.run(res.instance);
+    buttons.forEach((b) => (b.disabled = false));
+    $("dot").className = "dot ready";
+    $("status").textContent = "ready";
+  } catch (err) {
+    $("status").textContent = "couldn't load nerve";
+    out.innerHTML = `<span class="err">Nerve couldn't start in this browser: ${esc(String(err))}</span>`;
+  }
+})();
+</script>
+</body>
+</html>

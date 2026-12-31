@@ -13,3 +13,5 @@ jobs:
       - run: go build -o nerve ./cmd/nerve
       - run: ./nerve check examples
       - run: ./nerve test examples
+      - run: GOOS=js GOARCH=wasm go build -o /tmp/nerve.wasm ./cmd/nerve-wasm
+      - run: go run ./playground/gen

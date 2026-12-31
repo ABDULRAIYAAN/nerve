@@ -1,0 +1,116 @@
+// Package runner runs a Nerve source text and returns everything it printed
+// as plain text. The browser playground uses it.
+package runner
+
+import (
+	"bytes"
+	"fmt"
+	"strings"
+	"time"
+
+	"github.com/ABDULRAIYAAN/nerve/internal/ast"
+	"github.com/ABDULRAIYAAN/nerve/internal/check"
+	"github.com/ABDULRAIYAAN/nerve/internal/diag"
+	"github.com/ABDULRAIYAAN/nerve/internal/interp"
+	"github.com/ABDULRAIYAAN/nerve/internal/parser"
+)
+
+// MaxSteps is how much work one playground run may do.
+const MaxSteps = 5_000_000
+
+// Result is what a run produced.
+type Result struct {
+	Output string
+	OK     bool
+}
+
+// Run does "run", "test" or "check" on src, with a sandboxed file system.
+func Run(src, mode string, seed int64) Result {
+	const file = "main.nrv"
+	var out bytes.Buffer
+	prog, err := parser.Parse(src)
+	if err != nil {
+		return Result{Output: diag.Render(file, src, err)}
+	}
+	if errs := check.Check(prog); len(errs) > 0 {
+		for _, e := range errs {
+			out.WriteString(diag.Render(file, src, e))
+		}
+		fmt.Fprintf(&out, "%d problem%s found\n", len(errs), plural(len(errs)))
+		return Result{Output: out.String()}
+	}
+	in := interp.New(&out)
+	in.MaxSteps = MaxSteps
+	switch mode {
+	case "check":
+		return Result{Output: "no problems found\n", OK: true}
+	case "test":
+		in.Seed = seed
+		return runTests(in, prog, src, file, &out)
+	}
+	in.ProvideSandbox()
+	if err := in.Run(prog); err != nil {
+		if a, ok := err.(*interp.AssertError); ok {
+			err = diag.New("assertion failed", a.At, "%s", a.Msg)
+		}
+		out.WriteString(diag.Render(file, src, err))
+		return Result{Output: out.String()}
+	}
+	return Result{Output: out.String(), OK: true}
+}
+
+func runTests(in *interp.Interp, prog *ast.Program, src, file string, out *bytes.Buffer) Result {
+	start := time.Now()
+	var printed bytes.Buffer
+	in.Out = &printed
+	results, err := in.RunTests(prog, "")
+	if err != nil {
+		out.WriteString(diag.Render(file, src, err))
+		return Result{Output: out.String()}
+	}
+	if len(results) == 0 {
+		out.WriteString("no tests in this file. Add one like:\n\ntest \"it adds\":\n    assert 1 + 1 == 2\n")
+		return Result{Output: out.String(), OK: true}
+	}
+	passed, failed := 0, 0
+	for _, r := range results {
+		if r.Passed {
+			passed++
+			extra := ""
+			if r.Cases > 1 {
+				extra = fmt.Sprintf(" (%d inputs)", r.Cases)
+			}
+			fmt.Fprintf(out, "PASS  %s%s\n", r.Name, extra)
+			continue
+		}
+		failed++
+		fmt.Fprintf(out, "FAIL  %s\n", r.Name)
+		inner := r.Err
+		if pf, ok := r.Err.(*interp.PropertyFailure); ok {
+			fmt.Fprintf(out, "      failed on input %d of %d\n", pf.Case, pf.Cases)
+			if pf.Shrinks > 0 {
+				fmt.Fprintf(out, "      smallest failing input: %s\n", pf.Input)
+				fmt.Fprintf(out, "      (shrunk from %s in %d step%s)\n", pf.Original, pf.Shrinks, plural(pf.Shrinks))
+			} else {
+				fmt.Fprintf(out, "      failing input: %s\n", pf.Input)
+			}
+			inner = pf.Err
+		}
+		for _, line := range strings.Split(strings.TrimRight(diag.Render(file, src, inner), "\n"), "\n") {
+			out.WriteString("      " + line + "\n")
+		}
+	}
+	if printed.Len() > 0 {
+		out.WriteString("\nprinted by the tests:\n")
+		out.Write(printed.Bytes())
+	}
+	fmt.Fprintf(out, "\n%d passed, %d failed in %s\n", passed, failed, time.Since(start).Round(time.Microsecond))
+	return Result{Output: out.String(), OK: failed == 0}
+}
+
+func plural(n int) string {
+	if n == 1 {
+		return ""
+	}
+	return "s"
+}

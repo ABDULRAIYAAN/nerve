@@ -55,6 +55,7 @@ go build -o nerve ./cmd/nerve
 ## Use
 
 ```sh
+nerve                            # interactive prompt: type code, see results
 nerve run examples/hello.nrv     # check, then run a program
 nerve test examples              # run every test block in a folder
 nerve test examples -k clock     # only tests whose name contains "clock"
@@ -247,6 +248,10 @@ FAIL  all rows fit on the pages
 
 Use several inputs at once with commas: `for rows in ints(0, 10000), per_page in ints(1, 100):`. Change how many inputs are tried with `--cases 500`.
 
+## Playground
+
+`playground/` holds a browser version of Nerve, compiled to WebAssembly, with every example built in. Build it with `go run ./playground/gen` and serve `playground/dist/`. In the playground the file system is in memory and endless loops are stopped, so nothing touches the visitor's computer.
+
 ## How it works
 
 Nerve is written in Go with no dependencies.
@@ -259,6 +264,7 @@ Nerve is written in Go with no dependencies.
 | Interpreter | `internal/interp` | Walks the tree; services are looked up in a stack of `provide` frames |
 | Property tests | `internal/interp/property.go` | Generators, the run loop and shrinking |
 | Diagnostics | `internal/diag` | Prints errors with the source line and a caret |
+| Playground | `cmd/nerve-wasm`, `playground/` | WebAssembly build and the browser page |
 
 ## Status
 

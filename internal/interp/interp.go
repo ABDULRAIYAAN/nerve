@@ -56,6 +56,33 @@ type Interp struct {
 
 	userServices map[string]*ast.Service
 	userLayers   map[string]*ast.Layer
+
+	// MaxSteps stops a run after this many loop turns and calls (0 = no
+	// limit). The browser playground uses it so an endless loop can't hang the page.
+	MaxSteps int
+	steps    int
+}
+
+func (in *Interp) step(at token.Pos) error {
+	if in.MaxSteps <= 0 {
+		return nil
+	}
+	in.steps++
+	if in.steps > in.MaxSteps {
+		return rtErr(at, "stopped after %d steps. Is there a loop that never ends?", in.MaxSteps)
+	}
+	return nil
+}
+
+// ProvideSandbox is like ProvideReal, but with an in-memory file system and
+// an empty environment, for running code you don't trust (the playground).
+func (in *Interp) ProvideSandbox() {
+	impls := map[string]ServiceImpl{}
+	impls["Fs"], _ = newLayer("MemFs", nil)
+	impls["Clock"], _ = newLayer("SystemClock", nil)
+	impls["Random"], _ = newLayer("SystemRandom", nil)
+	impls["Env"], _ = newLayer("FakeEnv", []Value{NewMap()})
+	in.providers = &providerFrame{impls: impls, parent: in.providers}
 }
 
 // New makes an interpreter that prints to out.
@@ -143,6 +170,12 @@ func (in *Interp) Run(prog *ast.Program) error {
 	return nil
 }
 
+// EvalTop evaluates one expression at the top level (used by the REPL).
+func (in *Interp) EvalTop(e ast.Expr) (Value, error) {
+	v, err := in.eval(e, in.Globals)
+	return v, Unhandled(err)
+}
+
 func (in *Interp) execBlock(stmts []ast.Stmt, env *Env) (ctrl, Value, error) {
 	for _, s := range stmts {
 		c, v, err := in.exec(s, env)
@@ -192,6 +225,9 @@ func (in *Interp) exec(s ast.Stmt, env *Env) (ctrl, Value, error) {
 
 	case *ast.While:
 		for {
+			if err := in.step(s.At); err != nil {
+				return ctrlNone, nil, err
+			}
 			ok, err := in.cond(s.Cond, env, "while")
 			if err != nil {
 				return ctrlNone, nil, err
@@ -221,6 +257,9 @@ func (in *Interp) exec(s ast.Stmt, env *Env) (ctrl, Value, error) {
 			return ctrlNone, nil, err
 		}
 		for _, it := range items {
+			if err := in.step(s.At); err != nil {
+				return ctrlNone, nil, err
+			}
 			env.Set(s.Var, it)
 			c, v, err := in.execBlock(s.Body, env)
 			if err != nil {
@@ -822,6 +861,9 @@ func (in *Interp) callFunction(f *Function, args []Value, at token.Pos) (Value, 
 	d := f.Def
 	if len(args) != len(d.Params) {
 		return nil, rtErr(at, "%s() takes %d argument%s but got %d", d.Name, len(d.Params), plural(len(d.Params)), len(args))
+	}
+	if err := in.step(at); err != nil {
+		return nil, err
 	}
 	if in.depth >= MaxDepth {
 		return nil, rtErr(at, "too much recursion (more than %d calls deep) in %s()", MaxDepth, d.Name)

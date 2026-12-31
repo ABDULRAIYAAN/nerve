@@ -18,13 +18,14 @@ checked off when it has tests and every existing test still passes.
 - [x] User-defined services: `service Mailer:` with operation signatures, `layer FakeMailer for Mailer:` implementations with state, arguments and their own `needs`, and `provide FakeMailer as mail:` to look inside a layer in a test
 - [x] Structs: `struct User:` with typed fields and defaults, `User(name="Ada", age=36)`, field access and update, named arguments for functions too
 - [x] `match` with literal, `|`, capture, struct, error-name and `_` patterns, plus `if` guards
+- [x] Interactive REPL: `nerve` with no file, `:reset` and `:quit`
+- [x] Browser playground: Nerve compiled to WebAssembly with a sandboxed file system and a step limit, all examples built in (`go run ./playground/gen`)
 
 ## Next
 
-- [ ] Interactive REPL: `nerve` with no file
 - [ ] Static type checking of annotations (catch `add(1, "2")` before running)
 - [ ] Bytecode compiler and stack VM, with a benchmark against the tree-walker
-- [ ] Browser playground: Nerve compiled to WebAssembly, hosted on Vercel
+- [ ] Host the browser playground on Vercel and link it from the README (the playground itself is built, see `playground/`)
 - [ ] `nerve fmt`: one standard format for all Nerve code
 - [ ] Modules: `import config` from another `.nrv` file
 - [ ] VS Code extension with syntax highlighting

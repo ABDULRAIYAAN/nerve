@@ -2,3 +2,4 @@
 /nerve.exe
 *.test
 .DS_Store
+/playground/dist/
