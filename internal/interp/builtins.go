@@ -269,5 +269,6 @@ func builtins() map[string]*Builtin {
 		return ok, nil
 	})
 
+	genBuiltins(def)
 	return b
 }

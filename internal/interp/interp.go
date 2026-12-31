@@ -49,6 +49,10 @@ type Interp struct {
 	Out       io.Writer
 	providers *providerFrame
 	depth     int
+
+	// Seed and Cases control property tests (`test "x" for n in ints(0, 9):`).
+	Seed  int64
+	Cases int
 }
 
 // New makes an interpreter that prints to out.
@@ -582,6 +586,8 @@ func (in *Interp) eval(e ast.Expr, env *Env) (Value, error) {
 		return l, nil
 	case *ast.Capture:
 		return in.eval(e.X, env)
+	case *ast.Lambda:
+		return &Function{Def: e.Def, Env: env}, nil
 	case *ast.Try:
 		v, err := in.eval(e.X, env)
 		if err != nil {

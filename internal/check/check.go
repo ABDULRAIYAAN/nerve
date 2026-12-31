@@ -26,6 +26,7 @@ import (
 var Builtins = []string{
 	"print", "len", "str", "repr", "type", "int", "float", "parse_int", "parse_float",
 	"range", "abs", "min", "max", "sum", "sorted", "is_error",
+	"ints", "floats", "bools", "strs", "lists", "one_of",
 }
 
 type checker struct {
@@ -101,6 +102,9 @@ func (c *checker) collect(stmts []ast.Stmt) {
 		case *ast.While:
 			c.collect(s.Body)
 		case *ast.Test:
+			for _, b := range s.Binders {
+				c.names[b.Name] = true
+			}
 			c.collect(s.Body)
 		case *ast.Provide:
 			c.collect(s.Body)
@@ -173,7 +177,11 @@ func (c *checker) stmt(s ast.Stmt, sc *scope) {
 		if !sc.topLevel {
 			c.errorf(s.At, "tests must be at the top level of a file, not inside other code")
 		}
-		c.stmts(s.Body, &scope{inTest: true, allowed: map[string]bool{}})
+		ts := &scope{inTest: true, allowed: map[string]bool{}}
+		for _, b := range s.Binders {
+			c.expr(b.Gen, ts, false)
+		}
+		c.stmts(s.Body, ts)
 	case *ast.Provide:
 		inner := *sc
 		inner.allowed = copySet(sc.allowed)
@@ -249,6 +257,14 @@ func (c *checker) expr(e ast.Expr, sc *scope, returned bool) {
 		c.handled(e.X, sc, "?")
 	case *ast.Capture:
 		c.handled(e.X, sc, "try")
+	case *ast.Lambda:
+		// A lambda may use the services of the code it is written in, but it
+		// can't pass errors up with ?, because it has no `fails` list.
+		for _, p := range e.Def.Params {
+			c.names[p.Name] = true
+		}
+		inner := &scope{fn: e.Def, allowed: sc.allowed, inTest: sc.inTest}
+		c.stmts(e.Def.Body, inner)
 	case *ast.Index:
 		c.expr(e.X, sc, false)
 		c.expr(e.Idx, sc, false)
@@ -296,6 +312,11 @@ func (c *checker) passUp(call *ast.Call, sc *scope, how string) {
 		if !contains(sc.fn.Fails, f) {
 			missing = append(missing, f)
 		}
+	}
+	if len(missing) > 0 && sc.fn.Name == "lambda" {
+		c.errorf(call.At, "a lambda can't pass %s up because it has no `fails` list. Use ?? inside the lambda, or write a def with `fails %s`",
+			strings.Join(missing, ", "), strings.Join(missing, ", "))
+		return
 	}
 	if len(missing) > 0 {
 		what := "the ?"

@@ -25,6 +25,7 @@ In most languages any function can quietly read files, call the network or check
 - **`provide`**: swap in a different implementation (a layer) for a block of code: `MemFs`, `FixedClock(1000)`, `SeededRandom(42)`, `FakeEnv({...})`.
 - **Hermetic tests**: a test starts with no services at all. If it touches `Fs` without a `provide`, Nerve stops and tells you which layer to use.
 - **`fails`**: a function lists the errors it can fail with. Callers must handle them with `?` (pass it up), `??` (use a fallback) or `try` (look at the error).
+- **Property tests**: `test "name" for x in ints(0, 1000):` runs a test with many generated inputs and shrinks a failure to the smallest example.
 - **Clear errors**: every problem points at the exact line and says how to fix it.
 
 ```
@@ -56,6 +57,7 @@ go build -o nerve ./cmd/nerve
 nerve run examples/hello.nrv     # check, then run a program
 nerve test examples              # run every test block in a folder
 nerve test examples -k clock     # only tests whose name contains "clock"
+nerve test examples --seed 42    # repeat a property test run exactly
 nerve check examples             # find mistakes without running anything
 ```
 
@@ -80,6 +82,7 @@ xs = [3, 1, 2]
 xs.sort()
 xs.push(4)
 print(xs.map(fib), sum(xs), "ell" in "hello")
+print(xs.filter(lambda x: x % 2 == 0))   # lambdas for short functions
 ```
 
 Conditions must be `true` or `false`: `if 0:` is an error, not a silent "false". Integers that overflow stop the program instead of wrapping around.
@@ -144,6 +147,40 @@ FAIL  all rows fit on the pages
       assertion failed: 25 >= 30 is false
         --> pages.nrv:4:5
 ```
+
+### Property tests
+
+Instead of picking inputs by hand, let Nerve generate them. This `page_count` has a bug: it rounds down, so a partly full last page is lost.
+
+```python
+def page_count(rows: int) -> int:
+    return rows / 25
+
+test "all rows fit on the pages" for rows in ints(0, 1000):
+    assert page_count(rows) * 25 >= rows
+```
+
+Nerve tries 100 inputs. When one fails, it shrinks it to the smallest input that still fails, and prints a command to replay the exact run:
+
+```
+FAIL  all rows fit on the pages
+      failed on input 1 of 100
+      smallest failing input: rows = 1
+      (shrunk from rows = 494 in 9 steps)
+      replay: nerve test pages.nrv -k "all rows fit on the pages" --seed 7
+      assertion failed: 0 >= 1 is false
+```
+
+| Generator | Makes |
+|---|---|
+| `ints(lo, hi)` | whole numbers from lo to hi, shrinking toward 0 |
+| `floats(lo, hi)` | numbers from lo to hi |
+| `bools()` | true or false |
+| `strs(max_len)` | short text, shrinking toward "" |
+| `lists(gen, max_len)` | lists of values from gen, shrinking by removing and shrinking items |
+| `one_of(list)` | one of the given values |
+
+Use several inputs at once with commas: `for rows in ints(0, 10000), per_page in ints(1, 100):`. Change how many inputs are tried with `--cases 500`.
 
 ## How it works
 

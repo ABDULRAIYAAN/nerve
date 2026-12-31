@@ -6,7 +6,6 @@ import (
 	"time"
 
 	"github.com/ABDULRAIYAAN/nerve/internal/ast"
-	"github.com/ABDULRAIYAAN/nerve/internal/diag"
 )
 
 // TestResult is the outcome of one `test "name":` block.
@@ -15,6 +14,7 @@ type TestResult struct {
 	Passed   bool
 	Err      error
 	Duration time.Duration
+	Cases    int // inputs tried (1 for an ordinary test)
 }
 
 // RunTests runs the file's top-level code (so its functions exist), then runs
@@ -43,19 +43,18 @@ func (in *Interp) RunTests(prog *ast.Program, filter string) ([]TestResult, erro
 			continue
 		}
 		start := time.Now()
-		env := NewEnv(in.Globals)
-		in.depth = 0
-		c, v, err := in.execBlock(t.Body, env)
-		if err == nil && c == ctrlReturn {
-			if ev, ok := v.(*ErrorValue); ok {
-				err = diag.New("test failed", ev.At, "failed with %s", ev.String())
+		var err error
+		cases := 1
+		if len(t.Binders) > 0 {
+			err = in.runProperty(t)
+			cases = in.Cases
+			if cases <= 0 {
+				cases = DefaultCases
 			}
+		} else {
+			err = in.runOnce(t, nil)
 		}
-		if a, ok := err.(*AssertError); ok {
-			err = diag.New("assertion failed", a.At, "%s", a.Msg)
-		}
-		err = Unhandled(err)
-		results = append(results, TestResult{Name: t.Name, Passed: err == nil, Err: err, Duration: time.Since(start)})
+		results = append(results, TestResult{Name: t.Name, Passed: err == nil, Err: err, Duration: time.Since(start), Cases: cases})
 	}
 	return results, nil
 }

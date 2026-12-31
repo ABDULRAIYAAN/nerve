@@ -254,10 +254,22 @@ type Def struct {
 }
 
 // Test is a `test "name":` block, run by `nerve test`.
+//
+// A property test has binders and runs many times with generated inputs:
+//
+//	test "sorting keeps the length" for xs in lists(ints(0, 9), 20):
 type Test struct {
+	At      token.Pos
+	Name    string
+	Binders []Binder // empty for an ordinary test
+	Body    []Stmt
+}
+
+// Binder is `name in generator` in a property test.
+type Binder struct {
 	At   token.Pos
 	Name string
-	Body []Stmt
+	Gen  Expr
 }
 
 // Assert is `assert cond` or `assert cond, "message"`.
@@ -307,6 +319,16 @@ type Capture struct {
 
 func (e *Capture) Pos() token.Pos { return e.At }
 func (*Capture) exprNode()        {}
+
+// Lambda is `lambda x, y: x + y`. The parser turns it into a one-line Def so
+// the interpreter can treat it like any other function.
+type Lambda struct {
+	At  token.Pos
+	Def *Def
+}
+
+func (e *Lambda) Pos() token.Pos { return e.At }
+func (*Lambda) exprNode()        {}
 
 func (s *ExprStmt) Pos() token.Pos { return s.X.Pos() }
 func (s *Assign) Pos() token.Pos   { return s.At }

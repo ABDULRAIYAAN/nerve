@@ -94,3 +94,26 @@ func TestNamesAndPlacement(t *testing.T) {
 		}
 	}
 }
+
+func TestPropertyAndLambdaChecks(t *testing.T) {
+	good := `
+def needs_fs() needs Fs:
+    xs = ["a"].map(lambda p: Fs.exists(p))
+test "p" for n in ints(0, 9):
+    f = lambda x: x + n
+    assert f(1) == n + 1
+`
+	if got := problems(t, good); got != "" {
+		t.Errorf("unexpected problems:\n%s", got)
+	}
+	cases := map[string]string{
+		"f = lambda x: parse_int(x)?\n":                           "a lambda can't pass Malformed up",
+		"def f():\n    g = lambda: Clock.now()\n":                 "uses Clock, but its signature doesn't say so",
+		"test \"t\" for n in ints(0, 9):\n    Fs.exists(\"x\")\n": "this test uses Fs",
+	}
+	for src, want := range cases {
+		if got := problems(t, src); !strings.Contains(got, want) {
+			t.Errorf("for:\n%s\ngot:  %q\nwant: %q", src, got, want)
+		}
+	}
+}

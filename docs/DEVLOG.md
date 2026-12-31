@@ -1,0 +1,15 @@
+# Devlog
+
+## 2026-12-31
+
+Started Nerve. The idea comes from Blood: a function should say what it touches. I wanted that idea in a language that reads like Python.
+
+Built the whole first version today: a lexer that turns indentation into indent/dedent tokens, a recursive descent parser, a tree-walking interpreter, and `test` blocks with an assert that prints both sides of a comparison.
+
+The main feature is services. `needs Fs` in a signature says a function reads or writes files, and `provide MemFs:` swaps in an in-memory file system for a block. Tests start with no services at all, so a test can't touch the real disk by accident. Errors work the same way: `fails NotFound` lists them, and callers must handle them with `?`, `??` or `try`. A checker runs before the program and catches a missing `needs`, an unhandled error or a misspelt name, with the line and the fix.
+
+One design choice I changed during the day: `??` first had the lowest precedence, so `f() ?? -1 == -1` meant `f() ?? (-1 == -1)` and a test passed by accident. Now `??` binds tighter than comparisons, like in Kotlin and Swift.
+
+Then I added property tests. `test "x" for rows in ints(0, 1000):` runs the body with 100 generated inputs and shrinks a failure. My first int shrinker only tried 0, half and x-1, and it got stuck: from 401, both 200 and 400 pass the page-count test, so it stopped at 401. I switched to the QuickCheck approach (x minus the gap, half the gap, a quarter, down to 1) and now it reaches rows = 1 for every seed I tried. For a dedupe bug it shrinks a 14-item list to [0, 1, 0].
+
+Also added lambdas, since property tests are much nicer with `xs.filter(lambda x: x > 2)`.

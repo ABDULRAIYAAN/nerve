@@ -13,12 +13,12 @@ checked off when it has tests and every existing test still passes.
 - [x] Errors: `fails`, `fail`, `?`, `??`, `try`, `.name` / `.message`
 - [x] Checker: needs, fails, undefined names (with "did you mean"), break/return placement
 - [x] Runtime type checks for annotated parameters and return values
+- [x] Property tests: `test "name" for x in ints(0, 1000):` with generators (`ints`, `floats`, `bools`, `strs`, `lists`, `one_of`), shrinking to the smallest failing input, and `--seed` / `--cases` to replay
+- [x] Lambdas: `lambda x: x * 2`, so `xs.map(lambda x: x + 1)` works
 
 ## Next
 
-- [ ] Property tests: `test "name" for x in ints(0, 1000):` runs many random inputs and shrinks a failure to the smallest example, printing a seed to replay it
 - [ ] User-defined services: `service Users:` with method signatures, and `layer FakeUsers for Users:` implementations that `provide` can swap in
-- [ ] Lambdas: `lambda x: x * 2`, so `xs.map(lambda x: x + 1)` works
 - [ ] Structs: `struct User:` with typed fields, `User(name="Ada", age=36)`, field access and update
 - [ ] `match` on values, error names and struct shapes
 - [ ] Interactive REPL: `nerve` with no file

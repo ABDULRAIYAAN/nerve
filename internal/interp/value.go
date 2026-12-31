@@ -146,6 +146,8 @@ func TypeName(v Value) string {
 		return "service"
 	case *LayerRef, *LayerCall:
 		return "layer"
+	case *Gen:
+		return "generator"
 	}
 	return fmt.Sprintf("%T", v)
 }
@@ -212,6 +214,8 @@ func show(v Value, quote bool, depth int) string {
 		return "<layer " + x.Name + ">"
 	case *LayerCall:
 		return "<layer " + x.Name + ">"
+	case *Gen:
+		return "<generator " + x.Kind + ">"
 	}
 	return fmt.Sprintf("%v", v)
 }

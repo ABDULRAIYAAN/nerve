@@ -1,0 +1,30 @@
+# Property tests try a test with many generated inputs. When one fails,
+# Nerve shrinks it to the smallest input that still fails.
+#
+#   nerve test examples/properties.nrv
+#   nerve test examples/properties.nrv --seed 42 --cases 500
+
+def page_count(rows: int, per_page: int) -> int:
+    # round up, so a partly full last page still counts
+    return (rows + per_page - 1) / per_page
+
+def reversed_copy(xs: list) -> list:
+    out = []
+    for x in xs:
+        out.insert(0, x)
+    return out
+
+test "all rows fit on the pages" for rows in ints(0, 10000), per_page in ints(1, 100):
+    assert page_count(rows, per_page) * per_page >= rows
+
+test "reversing twice gives the list back" for xs in lists(ints(-50, 50), 30):
+    assert reversed_copy(reversed_copy(xs)) == xs
+
+test "sorting keeps every item" for xs in lists(ints(0, 9), 20):
+    s = sorted(xs)
+    assert len(s) == len(xs)
+    for x in xs:
+        assert x in s
+
+test "upper then lower is the same as lower" for s in strs(12):
+    assert s.upper().lower() == s.lower()

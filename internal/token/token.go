@@ -78,6 +78,7 @@ const (
 	Fails
 	Fail
 	TryKw
+	Lambda
 	Provide
 	keywordEnd
 )
@@ -94,7 +95,7 @@ var names = map[Kind]string{
 	Def: "def", Return: "return", If: "if", Elif: "elif", Else: "else", While: "while",
 	For: "for", In: "in", Break: "break", Continue: "continue", Pass: "pass",
 	True: "true", False: "false", Nil: "nil", And: "and", Or: "or", Not: "not",
-	Test: "test", Assert: "assert", Needs: "needs", Fails: "fails", Fail: "fail", TryKw: "try", Provide: "provide",
+	Test: "test", Assert: "assert", Needs: "needs", Fails: "fails", Fail: "fail", TryKw: "try", Lambda: "lambda", Provide: "provide",
 }
 
 func (k Kind) String() string {

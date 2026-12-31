@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -27,7 +28,8 @@ const usage = `Nerve %s: a language where every function says what it touches.
 
 Usage:
   nerve run <file.nrv>              check a program, then run it
-  nerve test [file or folder] [-k name]  run test blocks (default: this folder)
+  nerve test [file or folder] [-k name] [--seed n] [--cases n]
+                                    run test blocks (default: this folder)
   nerve check [file or folder]      find mistakes without running anything
   nerve version                     print the version
 `
@@ -134,13 +136,31 @@ func cmdCheck(path string) int {
 
 func cmdTest(args []string) int {
 	path, filter := ".", ""
+	seed, cases := time.Now().UnixNano()%1_000_000, 0
 	for i := 0; i < len(args); i++ {
-		if args[i] == "-k" && i+1 < len(args) {
+		switch {
+		case args[i] == "-k" && i+1 < len(args):
 			filter = args[i+1]
 			i++
-			continue
+		case args[i] == "--seed" && i+1 < len(args):
+			n, err := strconv.ParseInt(args[i+1], 10, 64)
+			if err != nil {
+				fmt.Fprintln(os.Stderr, "nerve test: --seed needs a number")
+				return 2
+			}
+			seed = n
+			i++
+		case args[i] == "--cases" && i+1 < len(args):
+			n, err := strconv.Atoi(args[i+1])
+			if err != nil || n < 1 {
+				fmt.Fprintln(os.Stderr, "nerve test: --cases needs a positive number")
+				return 2
+			}
+			cases = n
+			i++
+		default:
+			path = args[i]
 		}
-		path = args[i]
 	}
 	files, err := nrvFiles(path)
 	if err != nil {
@@ -166,6 +186,7 @@ func cmdTest(args []string) int {
 			continue
 		}
 		in := interp.New(os.Stdout)
+		in.Seed, in.Cases = seed, cases
 		results, err := in.RunTests(prog, filter)
 		if err != nil {
 			printErr(f, src, err)
@@ -179,13 +200,29 @@ func cmdTest(args []string) int {
 		for _, r := range results {
 			if r.Passed {
 				passed++
-				fmt.Printf("  %s  %s %s\n", paint("32", "PASS"), r.Name, paint("2", fmtDur(r.Duration)))
-			} else {
-				failed++
-				fmt.Printf("  %s  %s\n", paint("31", "FAIL"), r.Name)
-				for _, line := range strings.Split(strings.TrimRight(diag.Render(f, src, r.Err), "\n"), "\n") {
-					fmt.Println("        " + line)
+				extra := ""
+				if r.Cases > 1 {
+					extra = fmt.Sprintf("%d inputs, ", r.Cases)
 				}
+				fmt.Printf("  %s  %s %s\n", paint("32", "PASS"), r.Name, paint("2", extra+fmtDur(r.Duration)))
+				continue
+			}
+			failed++
+			fmt.Printf("  %s  %s\n", paint("31", "FAIL"), r.Name)
+			inner := r.Err
+			if pf, ok := r.Err.(*interp.PropertyFailure); ok {
+				fmt.Printf("        failed on input %d of %d\n", pf.Case, pf.Cases)
+				if pf.Shrinks > 0 {
+					fmt.Printf("        smallest failing input: %s\n", paint("1", pf.Input))
+					fmt.Printf("        %s\n", paint("2", fmt.Sprintf("(shrunk from %s in %d step%s)", pf.Original, pf.Shrinks, plural(pf.Shrinks))))
+				} else {
+					fmt.Printf("        failing input: %s\n", paint("1", pf.Input))
+				}
+				fmt.Printf("        replay: nerve test %s -k %q --seed %d\n", f, r.Name, pf.Seed)
+				inner = pf.Err
+			}
+			for _, line := range strings.Split(strings.TrimRight(diag.Render(f, src, inner), "\n"), "\n") {
+				fmt.Println("        " + line)
 			}
 		}
 	}

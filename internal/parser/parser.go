@@ -439,11 +439,35 @@ func (p *parser) testStmt() (ast.Stmt, error) {
 	if err != nil {
 		return nil, err
 	}
-	body, err := p.block("after the test name")
-	if err != nil {
+	t := &ast.Test{At: at, Name: strings.ReplaceAll(name.Text, string(lexer.LiteralBrace), "{")}
+	if p.accept(token.For) {
+		for {
+			n, err := p.expect(token.Name, "for an input name, like `for x in ints(0, 100)`")
+			if err != nil {
+				return nil, err
+			}
+			if _, err := p.expect(token.In, "after the input name"); err != nil {
+				return nil, err
+			}
+			gen, err := p.additive()
+			if err != nil {
+				return nil, err
+			}
+			for _, b := range t.Binders {
+				if b.Name == n.Text {
+					return nil, diag.New("syntax error", n.Pos, "input '%s' is listed twice", n.Text)
+				}
+			}
+			t.Binders = append(t.Binders, ast.Binder{At: n.Pos, Name: n.Text, Gen: gen})
+			if !p.accept(token.Comma) {
+				break
+			}
+		}
+	}
+	if t.Body, err = p.block("after the test name"); err != nil {
 		return nil, err
 	}
-	return &ast.Test{At: at, Name: strings.ReplaceAll(name.Text, string(lexer.LiteralBrace), "{"), Body: body}, nil
+	return t, nil
 }
 
 func (p *parser) provideStmt() (ast.Stmt, error) {
@@ -477,7 +501,42 @@ func (p *parser) provideStmt() (ast.Stmt, error) {
 
 // ---------- expressions ----------
 
-func (p *parser) expr() (ast.Expr, error) { return p.or() }
+func (p *parser) expr() (ast.Expr, error) {
+	if p.at(token.Lambda) {
+		return p.lambda()
+	}
+	return p.or()
+}
+
+// lambda parses `lambda a, b: expr`.
+func (p *parser) lambda() (ast.Expr, error) {
+	at := p.next().Pos
+	d := &ast.Def{At: at, Name: "lambda"}
+	for !p.at(token.Colon) {
+		n, err := p.expect(token.Name, "for a lambda parameter")
+		if err != nil {
+			return nil, err
+		}
+		for _, prev := range d.Params {
+			if prev.Name == n.Text {
+				return nil, diag.New("syntax error", n.Pos, "parameter '%s' is listed twice", n.Text)
+			}
+		}
+		d.Params = append(d.Params, ast.Param{At: n.Pos, Name: n.Text})
+		if !p.accept(token.Comma) {
+			break
+		}
+	}
+	if _, err := p.expect(token.Colon, "after the lambda's parameters"); err != nil {
+		return nil, err
+	}
+	body, err := p.expr()
+	if err != nil {
+		return nil, err
+	}
+	d.Body = []ast.Stmt{&ast.Return{At: body.Pos(), Value: body}}
+	return &ast.Lambda{At: at, Def: d}, nil
+}
 
 func (p *parser) coalesce() (ast.Expr, error) {
 	l, err := p.additive()
@@ -887,5 +946,12 @@ func shiftPos(e ast.Expr, at token.Pos) {
 	case *ast.Capture:
 		x.At = at
 		shiftPos(x.X, at)
+	case *ast.Lambda:
+		x.At = at
+		x.Def.At = at
+		if r, ok := x.Def.Body[0].(*ast.Return); ok {
+			r.At = at
+			shiftPos(r.Value, at)
+		}
 	}
 }
