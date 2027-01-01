@@ -21,7 +21,7 @@ import (
 // and functions from earlier lines are known, but only the new snippet runs.
 func repl(in io.Reader, out io.Writer, prompt bool) {
 	sc := bufio.NewScanner(in)
-	vm := interp.New(out)
+	vm := interp.NewVM(out)
 	vm.ProvideReal()
 	history := ""
 	if prompt {
@@ -49,7 +49,7 @@ func repl(in io.Reader, out io.Writer, prompt bool) {
 			fmt.Fprintln(out, ":reset forgets everything, :quit leaves.")
 			continue
 		case ":reset":
-			vm = interp.New(out)
+			vm = interp.NewVM(out)
 			vm.ProvideReal()
 			history = ""
 			fmt.Fprintln(out, "forgot everything")

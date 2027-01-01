@@ -3,10 +3,13 @@
 //	nerve run file.nrv       check a program, then run it
 //	nerve test [path] [-k x] run the test blocks in a file or folder
 //	nerve check [path]       only check, don't run
+//	nerve fmt [path]         rewrite files in the standard style
+//	nerve bytecode file.nrv  show the instructions a program compiles to
 package main
 
 import (
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -16,6 +19,7 @@ import (
 	"time"
 
 	"github.com/ABDULRAIYAAN/nerve/internal/ast"
+	"github.com/ABDULRAIYAAN/nerve/internal/bytecode"
 	"github.com/ABDULRAIYAAN/nerve/internal/check"
 	"github.com/ABDULRAIYAAN/nerve/internal/diag"
 	"github.com/ABDULRAIYAAN/nerve/internal/format"
@@ -35,8 +39,12 @@ Usage:
   nerve check [file or folder]      find mistakes without running anything
   nerve fmt [--check] [file or folder]
                                     rewrite files in the standard style (--check: only list them)
+  nerve bytecode <file.nrv>         show the instructions a program compiles to
   nerve                             start the interactive prompt (also: nerve repl)
   nerve version                     print the version
+
+run and test take --engine vm (the default, compiles to bytecode) or
+--engine tree (walks the syntax tree: slower, same results).
 `
 
 var color = isTerminal()
@@ -54,6 +62,11 @@ func run(args []string) int {
 		fmt.Printf(usage, version)
 		return 0
 	}
+	engine, args, err := takeEngine(args)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "nerve:", err)
+		return 2
+	}
 	switch args[0] {
 	case "repl":
 		repl(os.Stdin, os.Stdout, stdinIsTerminal())
@@ -63,9 +76,9 @@ func run(args []string) int {
 			fmt.Fprintln(os.Stderr, "nerve run: which file? e.g. nerve run hello.nrv")
 			return 2
 		}
-		return cmdRun(args[1])
+		return cmdRun(args[1], engine)
 	case "test":
-		return cmdTest(args[1:])
+		return cmdTest(args[1:], engine)
 	case "check":
 		path := "."
 		if len(args) > 1 {
@@ -74,6 +87,12 @@ func run(args []string) int {
 		return cmdCheck(path)
 	case "fmt":
 		return cmdFmt(args[1:])
+	case "bytecode":
+		if len(args) < 2 {
+			fmt.Fprintln(os.Stderr, "nerve bytecode: which file? e.g. nerve bytecode hello.nrv")
+			return 2
+		}
+		return cmdBytecode(args[1])
 	case "version", "--version", "-v":
 		fmt.Println("nerve", version)
 		return 0
@@ -82,11 +101,38 @@ func run(args []string) int {
 		return 0
 	}
 	if strings.HasSuffix(args[0], ".nrv") {
-		return cmdRun(args[0])
+		return cmdRun(args[0], engine)
 	}
 	fmt.Fprintf(os.Stderr, "nerve: unknown command %q\n\n", args[0])
 	fmt.Printf(usage, version)
 	return 2
+}
+
+// takeEngine finds `--engine name` in the arguments and returns a function
+// that makes an interpreter of that kind, and the arguments without it.
+func takeEngine(args []string) (func(io.Writer) *interp.Interp, []string, error) {
+	engine := interp.NewVM
+	rest := []string{args[0]}
+	for i := 1; i < len(args); i++ {
+		if args[i] != "--engine" || (args[0] != "run" && args[0] != "test" && !strings.HasSuffix(args[0], ".nrv")) {
+			rest = append(rest, args[i])
+			continue
+		}
+		i++
+		name := ""
+		if i < len(args) {
+			name = args[i]
+		}
+		switch name {
+		case "vm":
+			engine = interp.NewVM
+		case "tree":
+			engine = interp.New
+		default:
+			return nil, nil, fmt.Errorf("--engine needs vm or tree, not %q", name)
+		}
+	}
+	return engine, rest, nil
 }
 
 // load reads a file and everything it imports, checks them all and prints
@@ -125,12 +171,12 @@ func load(path string) (*ast.Program, string, map[string]*ast.Program, bool) {
 	return pr.Main.Prog, pr.Main.Src, mods, true
 }
 
-func cmdRun(path string) int {
+func cmdRun(path string, engine func(io.Writer) *interp.Interp) int {
 	prog, src, mods, ok := load(path)
 	if !ok {
 		return 1
 	}
-	in := interp.New(os.Stdout)
+	in := engine(os.Stdout)
 	in.Modules = mods
 	in.ProvideReal()
 	if err := in.Run(prog); err != nil {
@@ -140,6 +186,15 @@ func cmdRun(path string) int {
 		printErr(path, src, err)
 		return 1
 	}
+	return 0
+}
+
+func cmdBytecode(path string) int {
+	prog, _, _, ok := load(path)
+	if !ok {
+		return 1
+	}
+	fmt.Print(bytecode.Disassemble(prog))
 	return 0
 }
 
@@ -162,7 +217,7 @@ func cmdCheck(path string) int {
 	return 0
 }
 
-func cmdTest(args []string) int {
+func cmdTest(args []string, engine func(io.Writer) *interp.Interp) int {
 	path, filter := ".", ""
 	seed, cases := time.Now().UnixNano()%1_000_000, 0
 	for i := 0; i < len(args); i++ {
@@ -213,7 +268,7 @@ func cmdTest(args []string) int {
 		if !hasTests {
 			continue
 		}
-		in := interp.New(os.Stdout)
+		in := engine(os.Stdout)
 		in.Modules = mods
 		in.Seed, in.Cases = seed, cases
 		results, err := in.RunTests(prog, filter)

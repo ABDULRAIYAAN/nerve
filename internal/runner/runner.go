@@ -53,7 +53,7 @@ func Run(src, mode string, seed int64) Result {
 		fmt.Fprintf(&out, "%d problem%s found\n", len(errs), plural(len(errs)))
 		return Result{Output: out.String()}
 	}
-	in := interp.New(&out)
+	in := interp.NewVM(&out)
 	in.MaxSteps = MaxSteps
 	switch mode {
 	case "check":
