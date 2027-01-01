@@ -324,12 +324,12 @@ Time to run the programs in `bench/`, compiling included. These are medians of f
 
 | Program | Mostly tests | Tree-walker | VM | Faster |
 |---|---|---|---|---|
-| `calls.nrv` | function calls | 5.81 ms | 1.17 ms | 5.0x |
-| `loops.nrv` | loops and arithmetic | 12.55 ms | 4.32 ms | 2.9x |
-| `primes.nrv` | lists | 10.00 ms | 3.58 ms | 2.8x |
-| `shapes.nrv` | structs and `match` | 9.31 ms | 3.61 ms | 2.6x |
-| `closures.nrv` | lambdas, `map`, `filter` | 6.01 ms | 2.35 ms | 2.6x |
-| `words.nrv` | maps and text | 4.48 ms | 2.29 ms | 2.0x |
+| `calls.nrv` | function calls | 5.97 ms | 1.16 ms | 5.1x |
+| `loops.nrv` | loops and arithmetic | 12.70 ms | 4.53 ms | 2.8x |
+| `primes.nrv` | lists | 10.31 ms | 3.63 ms | 2.8x |
+| `shapes.nrv` | structs and `match` | 9.50 ms | 3.82 ms | 2.5x |
+| `closures.nrv` | lambdas, `map`, `filter` | 6.14 ms | 2.46 ms | 2.5x |
+| `words.nrv` | maps and text | 4.51 ms | 2.33 ms | 1.9x |
 
 Measure it on your computer with `go test ./internal/interp -run xxx -bench Engines`.
 

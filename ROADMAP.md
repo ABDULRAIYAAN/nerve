@@ -24,7 +24,7 @@ checked off when it has tests and every existing test still passes.
 - [x] Modules: `import config` and `from config import page_size` from `.nrv` files in the same folder, with needs/fails/type checks across files and import-loop detection
 - [x] `nerve fmt`: one standard style (4-space indents, operator and comma spacing, at most two blank lines), keeping comments, with `--check` for CI
 - [x] VS Code extension (`editors/vscode/`): highlighting including `{interpolation}`, auto-indent, folding, comments
-- [x] Bytecode compiler and stack VM, 2.0x to 5.0x faster than the tree-walker on the six programs in `bench/`. It is the default; `--engine tree` picks the tree-walker, and `nerve bytecode` shows the compiled code
+- [x] Bytecode compiler and stack VM, 1.9x to 5.1x faster than the tree-walker on the six programs in `bench/`. It is the default; `--engine tree` picks the tree-walker, and `nerve bytecode` shows the compiled code
 
 ## Next
 
