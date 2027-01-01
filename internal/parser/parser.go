@@ -601,6 +601,20 @@ func (p *parser) pattern() (ast.Pattern, error) {
 
 func isCapitalized(s string) bool { return s != "" && s[0] >= 'A' && s[0] <= 'Z' }
 
+// isPlainValue reports whether e is a literal number, bool or nil, maybe negated.
+func isPlainValue(e ast.Expr) bool {
+	switch x := e.(type) {
+	case *ast.IntLit, *ast.FloatLit, *ast.BoolLit, *ast.NilLit:
+		return true
+	case *ast.Unary:
+		switch x.X.(type) {
+		case *ast.IntLit, *ast.FloatLit:
+			return x.Op == token.Minus
+		}
+	}
+	return false
+}
+
 func (p *parser) singlePattern() (ast.Pattern, error) {
 	t := p.peek()
 	switch t.Kind {
@@ -647,6 +661,9 @@ func (p *parser) singlePattern() (ast.Pattern, error) {
 		e, err := p.unary()
 		if err != nil {
 			return nil, err
+		}
+		if !isPlainValue(e) {
+			return nil, diag.New("syntax error", t.Pos, "a case pattern must be a plain value like 0, -1 or \"x\". To compare with something worked out, use a guard: `case x if x == ...:`")
 		}
 		return &ast.PatLit{At: t.Pos, Value: e}, nil
 	case token.String:

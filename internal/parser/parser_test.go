@@ -82,14 +82,15 @@ test "name":
 
 func TestSyntaxErrors(t *testing.T) {
 	cases := map[string]string{
-		"if x\n    y\n":         "expected ':'",
-		"def f(:\n    y\n":      "parameter name",
-		"1 = x\n":               "can't assign",
-		"else:\n    x\n":        "without a matching 'if'",
-		"x = (1 + 2\n":          "to close the parenthesis",
-		"def f(a, a):\n    x\n": "listed twice",
-		"x = \"{}\"\n":          "empty {}",
-		"provide 3:\n    x\n":   "layer names",
+		"if x\n    y\n":                       "expected ':'",
+		"def f(:\n    y\n":                    "parameter name",
+		"1 = x\n":                             "can't assign",
+		"else:\n    x\n":                      "without a matching 'if'",
+		"x = (1 + 2\n":                        "to close the parenthesis",
+		"def f(a, a):\n    x\n":               "listed twice",
+		"x = \"{}\"\n":                        "empty {}",
+		"provide 3:\n    x\n":                 "layer names",
+		"match x:\n    case -n:\n        y\n": "must be a plain value",
 	}
 	for src, want := range cases {
 		_, err := Parse(src)

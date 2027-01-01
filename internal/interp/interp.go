@@ -37,6 +37,12 @@ func (e *Env) Get(name string) (Value, bool) {
 
 func (e *Env) Set(name string, v Value) { e.vars[name] = v }
 
+// Own looks a name up in this scope only, not in the scopes around it.
+func (e *Env) Own(name string) (Value, bool) {
+	v, ok := e.vars[name]
+	return v, ok
+}
+
 // providerFrame is one `provide` block: the layers it swapped in.
 type providerFrame struct {
 	impls  map[string]ServiceImpl
@@ -55,7 +61,7 @@ type Interp struct {
 	Cases int
 
 	userServices map[string]*ast.Service
-	userLayers   map[string]*ast.Layer
+	userLayers   map[string]*layerDecl
 
 	// Modules holds the parsed files this program may import, by name.
 	Modules map[string]*ast.Program
@@ -94,7 +100,7 @@ func New(out io.Writer) *Interp {
 	if out == nil {
 		out = os.Stdout
 	}
-	in := &Interp{Out: out, userServices: map[string]*ast.Service{}, userLayers: map[string]*ast.Layer{}, loaded: map[string]*Module{}}
+	in := &Interp{Out: out, userServices: map[string]*ast.Service{}, userLayers: map[string]*layerDecl{}, loaded: map[string]*Module{}}
 	in.Globals = baseEnv()
 	return in
 }
@@ -342,15 +348,15 @@ func (in *Interp) exec(s ast.Stmt, env *Env) (ctrl, Value, error) {
 		return ctrlNone, nil, nil
 
 	case *ast.Service:
-		if _, builtin := services.All[s.Name]; builtin {
-			return ctrlNone, nil, rtErr(s.At, "%s is a built-in service; pick another name", s.Name)
+		v, err := in.declareService(s)
+		if err != nil {
+			return ctrlNone, nil, err
 		}
-		in.userServices[s.Name] = s
-		env.Set(s.Name, &ServiceRef{Name: s.Name})
+		env.Set(s.Name, v)
 		return ctrlNone, nil, nil
 
 	case *ast.Struct:
-		env.Set(s.Name, &StructType{Decl: s})
+		env.Set(s.Name, &StructType{Decl: s, Env: env})
 		return ctrlNone, nil, nil
 
 	case *ast.Import:
@@ -363,7 +369,7 @@ func (in *Interp) exec(s ast.Stmt, env *Env) (ctrl, Value, error) {
 			return ctrlNone, nil, nil
 		}
 		for i, name := range s.Names {
-			v, ok := m.Env.vars[name]
+			v, ok := m.Env.Own(name)
 			if !ok {
 				return ctrlNone, nil, rtErr(s.NameAt[i], "%s has no '%s' to import", s.Module, name)
 			}
@@ -375,11 +381,11 @@ func (in *Interp) exec(s ast.Stmt, env *Env) (ctrl, Value, error) {
 		return in.execMatch(s, env)
 
 	case *ast.Layer:
-		if _, builtin := services.Layers[s.Name]; builtin {
-			return ctrlNone, nil, rtErr(s.At, "%s is a built-in layer; pick another name", s.Name)
+		v, err := in.declareLayer(&layerDecl{ast: s, env: env})
+		if err != nil {
+			return ctrlNone, nil, err
 		}
-		in.userLayers[s.Name] = s
-		env.Set(s.Name, &LayerRef{Name: s.Name})
+		env.Set(s.Name, v)
 		return ctrlNone, nil, nil
 
 	case *ast.Assert:
@@ -403,31 +409,13 @@ func (in *Interp) exec(s ast.Stmt, env *Env) (ctrl, Value, error) {
 			if err != nil {
 				return ctrlNone, nil, err
 			}
-			var svcName string
-			var impl ServiceImpl
-			if info, ok := services.Layers[name]; ok {
-				svcName = info.Service
-				if impl, err = newLayer(name, args); err != nil {
-					return ctrlNone, nil, rtErr(l.Pos(), "%s", err.Error())
-				}
-			} else if ul, ok := in.userLayers[name]; ok {
-				svcName = ul.Service
-				if impl, err = in.newUserLayer(ul, args, l.Pos()); err != nil {
-					return ctrlNone, nil, err
-				}
-			} else {
-				return ctrlNone, nil, rtErr(l.Pos(), "'%s' isn't a layer", name)
+			named := li < len(s.Names) && s.Names[li] != ""
+			inst, err := in.addLayer(frame, name, args, named, l.Pos())
+			if err != nil {
+				return ctrlNone, nil, err
 			}
-			if _, dup := frame.impls[svcName]; dup {
-				return ctrlNone, nil, rtErr(l.Pos(), "this provide already gives a layer for %s", svcName)
-			}
-			frame.impls[svcName] = impl
-			if li < len(s.Names) && s.Names[li] != "" {
-				ul, ok := impl.(*userLayer)
-				if !ok {
-					return ctrlNone, nil, rtErr(l.Pos(), "only your own layers can be named with `as`; built-in layers have nothing to look at")
-				}
-				env.Set(s.Names[li], &LayerInstance{layer: ul})
+			if named {
+				env.Set(s.Names[li], inst)
 			}
 		}
 		saved := in.providers
@@ -437,6 +425,39 @@ func (in *Interp) exec(s ast.Stmt, env *Env) (ctrl, Value, error) {
 		return c, v, err
 	}
 	return ctrlNone, nil, rtErr(s.Pos(), "can't run this statement yet")
+}
+
+// addLayer starts a layer and puts it in a provide block's frame. When the
+// layer is named with `as`, it also returns the value for that name.
+func (in *Interp) addLayer(frame *providerFrame, name string, args []Value, named bool, at token.Pos) (Value, error) {
+	var svcName string
+	var impl ServiceImpl
+	var err error
+	if info, ok := services.Layers[name]; ok {
+		svcName = info.Service
+		if impl, err = newLayer(name, args); err != nil {
+			return nil, rtErr(at, "%s", err.Error())
+		}
+	} else if ul, ok := in.userLayers[name]; ok {
+		svcName = ul.ast.Service
+		if impl, err = in.newUserLayer(ul, args, at); err != nil {
+			return nil, err
+		}
+	} else {
+		return nil, rtErr(at, "'%s' isn't a layer", name)
+	}
+	if _, dup := frame.impls[svcName]; dup {
+		return nil, rtErr(at, "this provide already gives a layer for %s", svcName)
+	}
+	frame.impls[svcName] = impl
+	if !named {
+		return nil, nil
+	}
+	ul, ok := impl.(*userLayer)
+	if !ok {
+		return nil, rtErr(at, "only your own layers can be named with `as`; built-in layers have nothing to look at")
+	}
+	return &LayerInstance{layer: ul}, nil
 }
 
 func (in *Interp) layerArgs(l ast.Expr, env *Env) (string, []Value, error) {
@@ -536,23 +557,29 @@ func isComparison(k token.Kind) bool {
 	return false
 }
 
+// compoundOps maps `+=` and friends to the operator they apply.
+var compoundOps = map[token.Kind]token.Kind{token.PlusEq: token.Plus, token.MinusEq: token.Minus, token.StarEq: token.Star, token.SlashEq: token.Slash}
+
+// assign runs `target = value` and `target += value`. The value is worked out
+// first, then the parts of the target, each exactly once: `xs[next()] += 1`
+// calls next() one time.
 func (in *Interp) assign(s *ast.Assign, env *Env) error {
 	v, err := in.eval(s.Value, env)
 	if err != nil {
 		return err
 	}
-	if s.Op != token.Assign {
-		old, err := in.eval(s.Target, env)
-		if err != nil {
-			return err
-		}
-		op := map[token.Kind]token.Kind{token.PlusEq: token.Plus, token.MinusEq: token.Minus, token.StarEq: token.Star, token.SlashEq: token.Slash}[s.Op]
-		if v, err = in.binary(op, old, v, s.At); err != nil {
-			return err
-		}
-	}
+	op, compound := compoundOps[s.Op]
 	switch t := s.Target.(type) {
 	case *ast.Ident:
+		if compound {
+			old, err := in.eval(t, env)
+			if err != nil {
+				return err
+			}
+			if v, err = in.binary(op, old, v, s.At); err != nil {
+				return err
+			}
+		}
 		if _, isLayer := services.Layers[t.Name]; isLayer {
 			return rtErr(t.At, "'%s' is a built-in layer name and can't be reassigned", t.Name)
 		}
@@ -570,34 +597,62 @@ func (in *Interp) assign(s *ast.Assign, env *Env) error {
 		if err != nil {
 			return err
 		}
-		switch o := obj.(type) {
-		case *List:
-			i, err := listIndex(o, idx, t.At)
+		if compound {
+			old, err := index(obj, idx, t.At)
 			if err != nil {
 				return err
 			}
-			o.Items[i] = v
-			return nil
-		case *Map:
-			if !hashable(normKey(idx)) {
-				return rtErr(t.At, "a %s can't be a map key (use int, float, str, bool or nil)", TypeName(idx))
+			if v, err = in.binary(op, old, v, s.At); err != nil {
+				return err
 			}
-			o.Set(normKey(idx), v)
-			return nil
 		}
-		return rtErr(t.At, "can't set items of a %s", TypeName(obj))
+		return setIndex(obj, idx, v, t.At)
 	case *ast.Attr:
 		obj, err := in.eval(t.X, env)
 		if err != nil {
 			return err
 		}
-		sv, ok := obj.(*StructVal)
-		if !ok {
-			return rtErr(t.At, "a %s has no fields you can set", TypeName(obj))
+		if compound {
+			old, err := in.attr(obj, t.Name, t.At)
+			if err != nil {
+				return err
+			}
+			if v, err = in.binary(op, old, v, s.At); err != nil {
+				return err
+			}
 		}
-		return sv.set(t.Name, v, t.At)
+		return setAttr(obj, t.Name, v, t.At)
 	}
 	return rtErr(s.At, "can't assign to this")
+}
+
+// setIndex runs obj[idx] = v.
+func setIndex(obj, idx, v Value, at token.Pos) error {
+	switch o := obj.(type) {
+	case *List:
+		i, err := listIndex(o, idx, at)
+		if err != nil {
+			return err
+		}
+		o.Items[i] = v
+		return nil
+	case *Map:
+		if !hashable(normKey(idx)) {
+			return rtErr(at, "a %s can't be a map key (use int, float, str, bool or nil)", TypeName(idx))
+		}
+		o.Set(normKey(idx), v)
+		return nil
+	}
+	return rtErr(at, "can't set items of a %s", TypeName(obj))
+}
+
+// setAttr runs obj.name = v.
+func setAttr(obj Value, name string, v Value, at token.Pos) error {
+	sv, ok := obj.(*StructVal)
+	if !ok {
+		return rtErr(at, "a %s has no fields you can set", TypeName(obj))
+	}
+	return sv.set(name, v, at)
 }
 
 // ---------- expressions ----------
@@ -812,7 +867,7 @@ func (in *Interp) attr(x Value, name string, at token.Pos) (Value, error) {
 		return sv.get(name, at)
 	}
 	if m, ok := x.(*Module); ok {
-		if v, ok := m.Env.vars[name]; ok {
+		if v, ok := m.Env.Own(name); ok {
 			return v, nil
 		}
 		return nil, rtErr(at, "module %s has no '%s'", m.Name, name)

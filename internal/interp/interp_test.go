@@ -38,6 +38,8 @@ func TestPrograms(t *testing.T) {
 		{`print("a,b,,c".split(","), " pad ".strip(), "Hi".upper(), "abc".slice(1))`, "[\"a\", \"b\", \"\", \"c\"] pad HI bc\n"},
 		{"def sq(x):\n    return x * x\nprint([1,2,3].map(sq), sum([1,2,3]), max([4, 9, 2]), sorted([3,1]))", "[1, 4, 9] 6 9 [1, 3]\n"},
 		{`print(parse_int("42") ?? 0, parse_int("nope") ?? -1, 1 == 1.0)`, "42 -1 true\n"},
+		{"n = [0]\ndef next():\n    n[0] += 1\n    return n[0]\nxs = [0, 0, 0]\nxs[next()] += 5\nprint(xs, n)", "[0, 5, 0] [1]\n"},
+		{"struct P:\n    x: int\nn = [0]\np = P(1)\ndef get():\n    n[0] += 1\n    return p\nget().x += 4\nprint(p, n)", "P(x=5) [1]\n"},
 		{"print(not (1 in [1,2]), 3 not in [1, 2], \"ell\" in \"hello\")", "false true true\n"},
 	}
 	for _, c := range cases {

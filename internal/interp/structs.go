@@ -10,6 +10,7 @@ import (
 // StructType is the value of a struct's name. Calling it builds a StructVal.
 type StructType struct {
 	Decl *ast.Struct
+	Env  *Env // the file's top-level scope, where field defaults are worked out
 }
 
 // StructVal is one value of a struct. Like lists, structs are shared by
@@ -64,7 +65,7 @@ func (in *Interp) construct(t *StructType, args []Value, kw map[string]Value, kw
 			}
 			// Defaults are worked out fresh for every value, so a default
 			// list is never shared between two structs.
-			v, err := in.eval(f.Default, in.Globals)
+			v, err := in.eval(f.Default, t.Env)
 			if err != nil {
 				return nil, err
 			}
