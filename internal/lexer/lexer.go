@@ -20,6 +20,7 @@ const TabWidth = 4
 const LiteralBrace = '\uE000'
 
 type lexer struct {
+	file   string
 	src    []rune
 	i      int
 	line   int
@@ -30,15 +31,18 @@ type lexer struct {
 }
 
 // Lex returns every token in src, ending with EOF, or the first syntax error.
-func Lex(src string) ([]token.Token, error) {
-	l := &lexer{src: []rune(src), line: 1, col: 1, indent: []int{0}}
+func Lex(src string) ([]token.Token, error) { return LexFile("", src) }
+
+// LexFile is Lex for the contents of a file, whose path goes in every position.
+func LexFile(file, src string) ([]token.Token, error) {
+	l := &lexer{file: file, src: []rune(src), line: 1, col: 1, indent: []int{0}}
 	if err := l.run(); err != nil {
 		return nil, err
 	}
 	return l.toks, nil
 }
 
-func (l *lexer) pos() token.Pos { return token.Pos{Line: l.line, Col: l.col} }
+func (l *lexer) pos() token.Pos { return token.Pos{Line: l.line, Col: l.col, File: l.file} }
 
 func (l *lexer) peek(off int) rune {
 	if l.i+off < len(l.src) {
@@ -169,7 +173,7 @@ func (l *lexer) handleIndent() error {
 			continue
 		}
 		top := l.indent[len(l.indent)-1]
-		p := token.Pos{Line: start.Line, Col: width + 1}
+		p := token.Pos{Line: start.Line, Col: width + 1, File: l.file}
 		switch {
 		case width > top:
 			l.indent = append(l.indent, width)
@@ -265,7 +269,7 @@ func (l *lexer) lexString() error {
 			case '{':
 				b.WriteRune(LiteralBrace)
 			default:
-				return diag.New("syntax error", token.Pos{Line: l.line, Col: l.col - 2}, "unknown escape \\%c in string", esc)
+				return diag.New("syntax error", token.Pos{Line: l.line, Col: l.col - 2, File: l.file}, "unknown escape \\%c in string", esc)
 			}
 			continue
 		}

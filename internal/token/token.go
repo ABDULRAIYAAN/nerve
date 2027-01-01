@@ -123,10 +123,12 @@ func init() {
 	}
 }
 
-// Pos is a position in a source file (1-based line and column).
+// Pos is a position in a source file (1-based line and column). File is the
+// path of the file, or empty when the source didn't come from one.
 type Pos struct {
 	Line int
 	Col  int
+	File string
 }
 
 func (p Pos) String() string { return fmt.Sprintf("%d:%d", p.Line, p.Col) }

@@ -2,12 +2,14 @@ package loader
 
 import (
 	"bytes"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 
 	"github.com/ABDULRAIYAAN/nerve/internal/check"
+	"github.com/ABDULRAIYAAN/nerve/internal/diag"
 	"github.com/ABDULRAIYAAN/nerve/internal/interp"
 )
 
@@ -89,6 +91,42 @@ func TestCrossFileChecks(t *testing.T) {
 	for _, want := range []string{"lib has no 'gg' to import. Did you mean 'g'?", "h() calls lib.f(), which needs Fs", "lib.g() can fail with Oops", "lib has no 'zzz'"} {
 		if !strings.Contains(got, want) {
 			t.Errorf("missing %q in:\n%s", want, got)
+		}
+	}
+}
+
+// An error while running a module's code points into the module, not at the
+// same line number of the main file.
+func TestErrorsPointIntoTheRightFile(t *testing.T) {
+	dir := t.TempDir()
+	write(t, dir, map[string]string{
+		"main.nrv": "import util\nprint(util.half(4))\nutil.half(0)\n",
+		"util.nrv": "# halves\n\ndef half(n: int) -> int:\n    return 8 / n\n",
+		"call.nrv": "import util\nutil.half(\"x\")\n",
+		"top.nrv":  "import bad\n",
+		"bad.nrv":  "x = 1\nassert x == 2\n",
+	})
+	cases := []struct{ main, file, text string }{
+		{"main.nrv", "util.nrv", "return 8 / n"},
+		{"call.nrv", "call.nrv", "util.half(\"x\")"}, // the caller made this mistake
+		{"top.nrv", "bad.nrv", "assert x == 2"},
+	}
+	for _, engine := range []func(io.Writer) *interp.Interp{interp.New, interp.NewVM} {
+		for _, c := range cases {
+			pr, p := Load(filepath.Join(dir, c.main))
+			if p != nil {
+				t.Fatal(p.Err)
+			}
+			in := engine(&bytes.Buffer{})
+			in.Modules = pr.Programs()
+			err := in.Run(pr.Main.Prog)
+			if a, ok := err.(*interp.AssertError); ok {
+				err = diag.New("assertion failed", a.At, "%s", a.Msg)
+			}
+			path, src := pr.Locate(err)
+			if filepath.Base(path) != c.file || !strings.Contains(diag.Render(path, src, err), c.text) {
+				t.Errorf("%s: got %s\n%s", c.main, path, diag.Render(path, src, err))
+			}
 		}
 	}
 }

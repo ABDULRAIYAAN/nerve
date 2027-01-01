@@ -23,9 +23,13 @@ type parser struct {
 	i    int
 }
 
-// Parse lexes and parses a whole source file.
-func Parse(src string) (*ast.Program, error) {
-	toks, err := lexer.Lex(src)
+// Parse lexes and parses a whole program.
+func Parse(src string) (*ast.Program, error) { return ParseFile("", src) }
+
+// ParseFile is Parse for the contents of a file, whose path goes in every
+// position, so an error in an imported file shows that file.
+func ParseFile(file, src string) (*ast.Program, error) {
+	toks, err := lexer.LexFile(file, src)
 	if err != nil {
 		return nil, err
 	}

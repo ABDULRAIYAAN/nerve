@@ -96,12 +96,25 @@ func readFile(path string) (*File, *Problem) {
 		return nil, &Problem{Path: path, Err: fmt.Errorf("can't read %s: %v", path, err)}
 	}
 	f := &File{Name: strings.TrimSuffix(filepath.Base(path), ".nrv"), Path: path, Src: string(b)}
-	prog, err := parser.Parse(f.Src)
+	prog, err := parser.ParseFile(path, f.Src)
 	if err != nil {
 		return nil, &Problem{File: f, Path: path, Err: err}
 	}
 	f.Prog = prog
 	return f, nil
+}
+
+// Locate returns the path and source of the file an error points into. An
+// error in an imported file can surface while the main file runs.
+func (p *Project) Locate(err error) (path, src string) {
+	if e, ok := err.(*diag.Error); ok && e.Pos.File != "" {
+		for _, f := range p.Modules {
+			if f.Path == e.Pos.File {
+				return f.Path, f.Src
+			}
+		}
+	}
+	return p.Main.Path, p.Main.Src
 }
 
 // Programs maps each module name to its parsed program.

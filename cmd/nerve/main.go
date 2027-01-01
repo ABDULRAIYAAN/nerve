@@ -136,8 +136,8 @@ func takeEngine(args []string) (func(io.Writer) *interp.Interp, []string, error)
 }
 
 // load reads a file and everything it imports, checks them all and prints
-// any problems. It returns the program, its source and the modules it imports.
-func load(path string) (*ast.Program, string, map[string]*ast.Program, bool) {
+// any problems.
+func load(path string) (*loader.Project, bool) {
 	pr, p := loader.Load(path)
 	if p != nil {
 		if p.File != nil {
@@ -145,7 +145,7 @@ func load(path string) (*ast.Program, string, map[string]*ast.Program, bool) {
 		} else {
 			fmt.Fprintln(os.Stderr, "nerve:", p.Err)
 		}
-		return nil, "", nil, false
+		return nil, false
 	}
 	mods := pr.Programs()
 	files := []*loader.File{}
@@ -166,35 +166,36 @@ func load(path string) (*ast.Program, string, map[string]*ast.Program, bool) {
 	}
 	if total > 0 {
 		fmt.Fprintf(os.Stderr, "%d problem%s found in %s\n", total, plural(total), path)
-		return nil, pr.Main.Src, nil, false
+		return nil, false
 	}
-	return pr.Main.Prog, pr.Main.Src, mods, true
+	return pr, true
 }
 
 func cmdRun(path string, engine func(io.Writer) *interp.Interp) int {
-	prog, src, mods, ok := load(path)
+	pr, ok := load(path)
 	if !ok {
 		return 1
 	}
 	in := engine(os.Stdout)
-	in.Modules = mods
+	in.Modules = pr.Programs()
 	in.ProvideReal()
-	if err := in.Run(prog); err != nil {
+	if err := in.Run(pr.Main.Prog); err != nil {
 		if a, ok := err.(*interp.AssertError); ok {
 			err = diag.New("assertion failed", a.At, "%s", a.Msg)
 		}
-		printErr(path, src, err)
+		file, src := pr.Locate(err)
+		printErr(file, src, err)
 		return 1
 	}
 	return 0
 }
 
 func cmdBytecode(path string) int {
-	prog, _, _, ok := load(path)
+	pr, ok := load(path)
 	if !ok {
 		return 1
 	}
-	fmt.Print(bytecode.Disassemble(prog))
+	fmt.Print(bytecode.Disassemble(pr.Main.Prog))
 	return 0
 }
 
@@ -206,7 +207,7 @@ func cmdCheck(path string) int {
 	}
 	bad := 0
 	for _, f := range files {
-		if _, _, _, ok := load(f); !ok {
+		if _, ok := load(f); !ok {
 			bad++
 		}
 	}
@@ -253,13 +254,13 @@ func cmdTest(args []string, engine func(io.Writer) *interp.Interp) int {
 	start := time.Now()
 	passed, failed, broken := 0, 0, 0
 	for _, f := range files {
-		prog, src, mods, ok := load(f)
+		pr, ok := load(f)
 		if !ok {
 			broken++
 			continue
 		}
 		hasTests := false
-		for _, s := range prog.Stmts {
+		for _, s := range pr.Main.Prog.Stmts {
 			if _, ok := s.(*ast.Test); ok {
 				hasTests = true
 				break
@@ -269,11 +270,12 @@ func cmdTest(args []string, engine func(io.Writer) *interp.Interp) int {
 			continue
 		}
 		in := engine(os.Stdout)
-		in.Modules = mods
+		in.Modules = pr.Programs()
 		in.Seed, in.Cases = seed, cases
-		results, err := in.RunTests(prog, filter)
+		results, err := in.RunTests(pr.Main.Prog, filter)
 		if err != nil {
-			printErr(f, src, err)
+			file, src := pr.Locate(err)
+			printErr(file, src, err)
 			broken++
 			continue
 		}
@@ -305,7 +307,8 @@ func cmdTest(args []string, engine func(io.Writer) *interp.Interp) int {
 				fmt.Printf("        replay: nerve test %s -k %q --seed %d\n", f, r.Name, pf.Seed)
 				inner = pf.Err
 			}
-			for _, line := range strings.Split(strings.TrimRight(diag.Render(f, src, inner), "\n"), "\n") {
+			file, src := pr.Locate(inner)
+			for _, line := range strings.Split(strings.TrimRight(diag.Render(file, src, inner), "\n"), "\n") {
 				fmt.Println("        " + line)
 			}
 		}
