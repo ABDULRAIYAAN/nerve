@@ -124,7 +124,7 @@ func (f *fn) finish() *Fn { return f.out }
 // cell if an inner function uses it too.
 func (f *fn) declare(params []string, body []ast.Stmt) {
 	captured := map[string]bool{}
-	f.c.innerRefs(body, captured)
+	f.c.shared(body, captured)
 	f.out.Params = len(params)
 	f.out.SlotNames = append([]string{}, params...)
 	f.named = len(params)
@@ -227,9 +227,24 @@ func (f *fn) store(name string, at token.Pos) {
 		f.emit(SetLocal, i, 0, at)
 	} else if i, ok := f.cells[name]; ok {
 		f.emit(SetCell, i, 0, at)
+	} else if owner := f.shares(); owner != nil {
+		f.emit(SetFree, f.capture(owner, name), 0, at)
 	} else {
 		f.emit(SetGlobal, f.c.global(name), 0, at)
 	}
+}
+
+// shares finds the function whose variables a branch uses as its own. It is
+// nil for code that isn't a branch, and for branches at the top level.
+func (f *fn) shares() *fn {
+	if f.out.Kind != Branch {
+		return nil
+	}
+	o := f.outer
+	for o != nil && o.out.Kind == Branch {
+		o = o.outer
+	}
+	return o
 }
 
 // emit adds an instruction and keeps track of how high the stack is.
@@ -453,6 +468,9 @@ func (f *fn) stmt(s ast.Stmt) {
 	case *ast.Provide:
 		f.provide(s)
 
+	case *ast.Fork:
+		f.fork(s)
+
 	default:
 		f.raise(s.Pos(), "can't run this statement yet")
 	}
@@ -600,6 +618,31 @@ func (f *fn) provide(s *ast.Provide) {
 	f.block(s.Body)
 	f.provides--
 	f.emit(ProvideExit, 0, 0, s.At)
+}
+
+// fork compiles each branch as code of its own, because each runs on a stack
+// of its own.
+func (f *fn) fork(s *ast.Fork) {
+	code := ForkCode{Stmt: s, Branches: make([]*Fn, len(s.Branches))}
+	for i, b := range s.Branches {
+		g := f.c.newFn(fmt.Sprintf("branch %d of %s", i+1, s.Word()), Branch, f.around())
+		g.block(b.Body)
+		g.emit(End, 0, 0, b.At)
+		code.Branches[i] = g.finish()
+	}
+	f.out.Forks = append(f.out.Forks, code)
+	end := f.emit(Fork, 0, int32(len(f.out.Forks)-1), s.At)
+	f.emit(Return, 0, 0, s.At)
+	f.patch(end)
+}
+
+// around is the function that code inside f captures variables from. At the
+// top level there is none: those names are found by name, not captured.
+func (f *fn) around() *fn {
+	if f.out.Kind == Toplevel || f.out.Kind == Expr {
+		return nil
+	}
+	return f
 }
 
 // ---------- match ----------
@@ -957,11 +1000,7 @@ func (f *fn) call(e *ast.Call) {
 
 // closure compiles a function and adds code that makes a value of it.
 func (f *fn) closure(d *ast.Def, at token.Pos) {
-	var outer *fn
-	if f.out.Kind != Toplevel && f.out.Kind != Expr {
-		outer = f // top-level names are found by name, not captured
-	}
-	g := f.c.newFn(d.Name, Function, outer)
+	g := f.c.newFn(d.Name, Function, f.around())
 	g.out.Def = d
 	params := make([]string, len(d.Params))
 	g.out.ParamTypes = make([]TypeCode, len(d.Params))

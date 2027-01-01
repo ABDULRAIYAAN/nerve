@@ -78,6 +78,7 @@ func (realFs) Call(in *Interp, m string, at token.Pos, args []Value) (Value, err
 	if err != nil {
 		return nil, err
 	}
+	in.order.disk = true
 	switch m {
 	case "read_text":
 		b, err := os.ReadFile(path)
@@ -221,6 +222,10 @@ func (systemClock) Call(in *Interp, m string, at token.Pos, args []Value) (Value
 		if !ok || ms < 0 {
 			return nil, rtErr(at, "Clock.sleep needs a positive int of milliseconds")
 		}
+		in.order.slept = true
+		if in.sched != nil {
+			return Nil{}, in.sched.sleep(nil, ms)
+		}
 		time.Sleep(time.Duration(ms) * time.Millisecond)
 		return Nil{}, nil
 	}
@@ -239,6 +244,9 @@ func (c *fixedClock) Call(in *Interp, m string, at token.Pos, args []Value) (Val
 		ms, ok := args[0].(int64)
 		if !ok || ms < 0 {
 			return nil, rtErr(at, "Clock.sleep needs a positive int of milliseconds")
+		}
+		if in.sched != nil {
+			return Nil{}, in.sched.sleep(c, ms)
 		}
 		c.now += ms
 		return Nil{}, nil

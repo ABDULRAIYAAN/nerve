@@ -86,6 +86,44 @@ def make(start, step):
 	}
 }
 
+// A branch uses the variables of the function it is in, so those need cells.
+// Variables no branch touches stay on the stack.
+func TestBranchesShareVariables(t *testing.T) {
+	p := compile(t, `
+def f(a, b):
+    c = b
+    parallel:
+        a += 1
+        do:
+            d = a
+            race:
+                e = d
+    return c
+`)
+	f := p.Top.Fns[0]
+	var cells []string
+	for _, c := range f.Cells {
+		cells = append(cells, c.Name)
+	}
+	if got := strings.Join(cells, ","); got != "a,d,e" || f.Locals != 3 {
+		t.Errorf("cells %s, %d slots", got, f.Locals)
+	}
+	if got := ops(f); got != "local, set local, fork, return, local, return, end" {
+		t.Errorf("f: %s", got)
+	}
+	branches := f.Forks[0].Branches
+	if got := ops(branches[0]); got != "free, const, add, set free, end" {
+		t.Errorf("branch 1: %s", got)
+	}
+	if got := ops(branches[1].Forks[0].Branches[0]); got != "free, set free, end" {
+		t.Errorf("inner branch: %s", got)
+	}
+	top := compile(t, "parallel:\n    x = y\n").Top.Forks[0].Branches[0]
+	if got := ops(top); got != "global, set global, end" {
+		t.Errorf("top-level branch: %s", got)
+	}
+}
+
 func TestReadBeforeAssignFallsBackOutside(t *testing.T) {
 	p := compile(t, "x = 1\ndef f():\n    print(x)\n    x = 2\n")
 	f := p.Top.Fns[0]

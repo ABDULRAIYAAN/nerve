@@ -89,6 +89,9 @@ const (
 	Import
 	From
 	Provide
+	Race
+	Parallel
+	Do
 	keywordEnd
 )
 
@@ -105,6 +108,7 @@ var names = map[Kind]string{
 	For: "for", In: "in", Break: "break", Continue: "continue", Pass: "pass",
 	True: "true", False: "false", Nil: "nil", And: "and", Or: "or", Not: "not",
 	Test: "test", Assert: "assert", Needs: "needs", Fails: "fails", Fail: "fail", TryKw: "try", Lambda: "lambda", Service: "service", Layer: "layer", As: "as", Struct: "struct", Match: "match", Case: "case", Import: "import", From: "from", Provide: "provide",
+	Race: "race", Parallel: "parallel", Do: "do",
 }
 
 func (k Kind) String() string {

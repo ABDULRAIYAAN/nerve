@@ -98,6 +98,9 @@ func runTests(in *interp.Interp, prog *ast.Program, src, file string, out *bytes
 			if r.Cases > 1 {
 				extra = fmt.Sprintf(" (%d inputs)", r.Cases)
 			}
+			if r.Orders > 1 {
+				extra = fmt.Sprintf(" (%d orders)", r.Orders)
+			}
 			fmt.Fprintf(out, "PASS  %s%s\n", r.Name, extra)
 			continue
 		}
@@ -112,7 +115,13 @@ func runTests(in *interp.Interp, prog *ast.Program, src, file string, out *bytes
 			} else {
 				fmt.Fprintf(out, "      failing input: %s\n", pf.Input)
 			}
+			writeTurns(out, pf.Turns)
 			inner = pf.Err
+		}
+		if of, ok := r.Err.(*interp.OrderFailure); ok {
+			fmt.Fprintf(out, "      failed in order %d of %d\n", of.Order, of.Orders)
+			writeTurns(out, of.Turns)
+			inner = of.Err
 		}
 		for _, line := range strings.Split(strings.TrimRight(diag.Render(file, src, inner), "\n"), "\n") {
 			out.WriteString("      " + line + "\n")
@@ -124,6 +133,17 @@ func runTests(in *interp.Interp, prog *ast.Program, src, file string, out *bytes
 	}
 	fmt.Fprintf(out, "\n%d passed, %d failed in %s\n", passed, failed, time.Since(start).Round(time.Microsecond))
 	return Result{Output: out.String(), OK: failed == 0}
+}
+
+// writeTurns shows what the branches of a race or parallel block did last.
+func writeTurns(out *bytes.Buffer, turns []interp.Turn) {
+	if len(turns) == 0 {
+		return
+	}
+	out.WriteString("      what happened, in order:\n")
+	for _, line := range interp.TurnLines(turns) {
+		out.WriteString("        " + line + "\n")
+	}
 }
 
 func plural(n int) string {

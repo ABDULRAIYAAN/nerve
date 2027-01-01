@@ -68,6 +68,14 @@ func (m *Map) Delete(k Value) bool {
 	return true
 }
 
+func (m *Map) copy() *Map {
+	index := make(map[Value]int, len(m.index))
+	for k, i := range m.index {
+		index[k] = i
+	}
+	return &Map{keys: m.Keys(), index: index, vals: m.Values()}
+}
+
 func (m *Map) Keys() []Value { return append([]Value(nil), m.keys...) }
 
 func (m *Map) Values() []Value { return append([]Value(nil), m.vals...) }

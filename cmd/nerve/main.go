@@ -45,6 +45,9 @@ Usage:
 
 run and test take --engine vm (the default, compiles to bytecode) or
 --engine tree (walks the syntax tree: slower, same results).
+
+test repeats a test with generated inputs, or with race or parallel blocks,
+100 times. --cases changes how many, --seed repeats a run exactly.
 `
 
 var color = isTerminal()
@@ -290,6 +293,9 @@ func cmdTest(args []string, engine func(io.Writer) *interp.Interp) int {
 				if r.Cases > 1 {
 					extra = fmt.Sprintf("%d inputs, ", r.Cases)
 				}
+				if r.Orders > 1 {
+					extra = fmt.Sprintf("%d orders, ", r.Orders)
+				}
 				fmt.Printf("  %s  %s %s\n", paint("32", "PASS"), r.Name, paint("2", extra+fmtDur(r.Duration)))
 				continue
 			}
@@ -305,7 +311,14 @@ func cmdTest(args []string, engine func(io.Writer) *interp.Interp) int {
 					fmt.Printf("        failing input: %s\n", paint("1", pf.Input))
 				}
 				fmt.Printf("        replay: nerve test %s -k %q --seed %d\n", f, r.Name, pf.Seed)
+				printTurns(pf.Turns)
 				inner = pf.Err
+			}
+			if of, ok := r.Err.(*interp.OrderFailure); ok {
+				fmt.Printf("        failed in order %d of %d\n", of.Order, of.Orders)
+				fmt.Printf("        replay: nerve test %s -k %q --seed %d\n", f, r.Name, of.Seed)
+				printTurns(of.Turns)
+				inner = of.Err
 			}
 			file, src := pr.Locate(inner)
 			for _, line := range strings.Split(strings.TrimRight(diag.Render(file, src, inner), "\n"), "\n") {
@@ -328,6 +341,17 @@ func cmdTest(args []string, engine func(io.Writer) *interp.Interp) int {
 	}
 	fmt.Println(paint("32", summary))
 	return 0
+}
+
+// printTurns shows what the branches of a race or parallel block did last.
+func printTurns(turns []interp.Turn) {
+	if len(turns) == 0 {
+		return
+	}
+	fmt.Println("        what happened, in order:")
+	for _, line := range interp.TurnLines(turns) {
+		fmt.Println(paint("2", "          "+line))
+	}
 }
 
 func cmdFmt(args []string) int {

@@ -37,6 +37,7 @@ const (
 	Global    // push top-level variable A
 	SetLocal  // pop into local slot A
 	SetCell   // pop into captured variable A
+	SetFree   // pop into captured variable A of the function around this branch
 	SetGlobal // pop into top-level variable A
 
 	// Operators
@@ -106,6 +107,10 @@ const (
 	ProvideEnter // pop the frame and switch to it
 	ProvideExit  // go back to the services from before the provide
 
+	// Fork runs the branches in Forks[B]. If one of them returned, its value
+	// is pushed for the Return that follows; otherwise go to A.
+	Fork
+
 	// Patterns. Each pops a value and goes to A if it doesn't match.
 	PatBind   // anything but an error; keeps the value when it matches
 	PatLit    // equal to Consts[B]
@@ -129,7 +134,7 @@ const (
 var opNames = [...]string{
 	Const: "const", Nil: "nil", Pop: "pop", Swap: "swap", Pick: "pick", Put: "put",
 	Local: "local", Cell: "cell", Free: "free", Global: "global",
-	SetLocal: "set local", SetCell: "set cell", SetGlobal: "set global",
+	SetLocal: "set local", SetCell: "set cell", SetFree: "set free", SetGlobal: "set global",
 	Add: "add", Sub: "sub", Mul: "mul", Div: "div", Mod: "mod",
 	Eq: "eq", NotEq: "not eq", Lt: "lt", LtEq: "lt eq", Gt: "gt", GtEq: "gt eq", In: "in", Neg: "neg", Not: "not",
 	List: "list", Map: "map", MapKey: "map key", MapSet: "map set", Show: "show", Concat: "concat",
@@ -140,6 +145,7 @@ var opNames = [...]string{
 	Return: "return", End: "end", Discard: "discard", Try: "try", Fail: "fail",
 	AssertCmp: "assert cmp", AssertTrue: "assert true", AssertFail: "assert fail",
 	ProvideBegin: "provide begin", ProvideLayer: "provide layer", ProvideNamed: "provide named", ProvideEnter: "provide enter", ProvideExit: "provide exit",
+	Fork:    "fork",
 	PatBind: "pat bind", PatLit: "pat lit", PatNil: "pat nil", PatName: "pat name", PatStruct: "pat struct",
 	Field: "field", Unset: "unset", IfUnset: "if unset",
 	Struct: "struct", Service: "service", Layer: "layer", Import: "import", ImportName: "import name",
@@ -185,6 +191,7 @@ const (
 	TestBody       // a test block
 	LayerBody      // the variables and methods of a layer
 	Expr           // one expression: a field default or a property test's generator
+	Branch         // a branch of race or parallel; its variables belong to the code around it
 )
 
 // RefKind says where a variable lives.
@@ -242,7 +249,13 @@ type LayerDecl struct {
 	Body *Fn
 }
 
-// Fn is the code of one function, test, layer body or file.
+// ForkCode is a race or parallel block with its branches compiled.
+type ForkCode struct {
+	Stmt     *ast.Fork
+	Branches []*Fn
+}
+
+// Fn is the code of one function, test, layer body, branch or file.
 type Fn struct {
 	Name string
 	Kind Kind
@@ -258,6 +271,7 @@ type Fn struct {
 	Structs []StructPat
 	Decls   []any // *StructDecl, *LayerDecl, *ast.Service or *ast.Import
 	Fns     []*Fn // functions defined inside this one
+	Forks   []ForkCode
 
 	Params     int
 	ParamTypes []TypeCode

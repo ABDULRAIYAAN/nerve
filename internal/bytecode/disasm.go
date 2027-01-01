@@ -65,6 +65,11 @@ func (d *disasm) fn(f *Fn) {
 			d.fn(x.Body)
 		}
 	}
+	for _, fork := range f.Forks {
+		for _, b := range fork.Branches {
+			d.fn(b)
+		}
+	}
 	for _, inner := range f.Fns {
 		d.fn(inner)
 	}
@@ -89,7 +94,7 @@ func (d *disasm) detail(f *Fn, ins Instr) string {
 		return d.slot(f, a)
 	case Cell, SetCell:
 		return f.Cells[a].Name
-	case Free:
+	case Free, SetFree:
 		return fmt.Sprintf("#%d", a)
 	case Global, SetGlobal:
 		return d.globals[a]
@@ -115,6 +120,8 @@ func (d *disasm) detail(f *Fn, ins Instr) string {
 		return fmt.Sprintf("%d, %s", a, strings.Join(f.Kwargs[b], ", "))
 	case Closure:
 		return f.Fns[a].Name
+	case Fork:
+		return fmt.Sprintf("%s %d %s", f.Forks[b].Stmt.Word(), len(f.Forks[b].Branches), target(a))
 	case Struct:
 		return f.Decls[a].(*StructDecl).Decl.Name
 	case Layer:

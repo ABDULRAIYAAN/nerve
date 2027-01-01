@@ -82,6 +82,9 @@ func TestSmallCases(t *testing.T) {
 		"def f() -> str needs Clock:\n    return Clock.now()\n": "should return str, but this is int",
 		"service S:\n    def n() -> int\ndef f() -> str needs S:\n    return S.n()\n": "should return str, but this is int",
 		"test \"t\" for n in ints(0, 9):\n    assert n + \"a\" == \"\"\n":             "can't use '+' on int and str",
+		"def f():\n    parallel:\n        a = 1\n        b = 2 + \"x\"\n":             "can't use '+' on int and str",
+		"def f() -> str:\n    race:\n        return 5\nf()\n":                         "f() should return str, but this is int",
+		"parallel:\n    a = 1\n    b = 2\nprint(a + \"x\")\n":                         "can't use '+' on int and str",
 	}
 	for src, want := range cases {
 		got := strings.Join(typeErrors(t, src), "\n")

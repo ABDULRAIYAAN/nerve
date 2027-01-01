@@ -67,6 +67,7 @@ func TestSpacing(t *testing.T) {
 		"v = g()?\n":           "v = g()?\n",
 		"match x :\n    case 1|2 :\n        pass\n": "match x:\n    case 1 | 2:\n        pass\n",
 		"x = 1   \n\n\n\n\ny = 2\n":                 "x = 1\n\n\ny = 2\n",
+		"race :\n  a=1\n  do :\n    b=2\n":          "race:\n    a = 1\n    do:\n        b = 2\n",
 	}
 	for in, want := range cases {
 		got, err := Source(in)

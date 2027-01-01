@@ -143,6 +143,10 @@ func (p *parser) stmt() (ast.Stmt, error) {
 		return p.testStmt()
 	case token.Provide:
 		return p.provideStmt()
+	case token.Race, token.Parallel:
+		return p.forkStmt()
+	case token.Do:
+		return nil, p.errHere("'do' groups the steps of one branch, so it must be directly inside a `race:` or `parallel:` block")
 	case token.Service:
 		return p.serviceStmt()
 	case token.Layer:
@@ -865,6 +869,44 @@ func (p *parser) provideStmt() (ast.Stmt, error) {
 	if s.Body, err = p.block("after the provided layers"); err != nil {
 		return nil, err
 	}
+	return s, nil
+}
+
+// forkStmt parses a race or parallel block. Each statement in it is a branch;
+// `do:` makes one branch out of several statements.
+func (p *parser) forkStmt() (ast.Stmt, error) {
+	kw := p.next()
+	s := &ast.Fork{At: kw.Pos, Race: kw.Kind == token.Race}
+	if _, err := p.expect(token.Colon, "after '"+s.Word()+"'"); err != nil {
+		return nil, err
+	}
+	if _, err := p.expect(token.Newline, "after `"+s.Word()+":` (put each branch on its own line below)"); err != nil {
+		return nil, err
+	}
+	if _, err := p.expect(token.Indent, "for the branches of "+s.Word()); err != nil {
+		return nil, err
+	}
+	for !p.at(token.Dedent) && !p.at(token.EOF) {
+		if p.accept(token.Newline) {
+			continue
+		}
+		b := ast.Branch{At: p.peek().Pos}
+		if p.accept(token.Do) {
+			body, err := p.block("after 'do'")
+			if err != nil {
+				return nil, err
+			}
+			b.Body = body
+		} else {
+			st, err := p.stmt()
+			if err != nil {
+				return nil, err
+			}
+			b.Body = []ast.Stmt{st}
+		}
+		s.Branches = append(s.Branches, b)
+	}
+	p.accept(token.Dedent)
 	return s, nil
 }
 

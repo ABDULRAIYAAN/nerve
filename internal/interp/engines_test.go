@@ -25,13 +25,14 @@ type outcome struct {
 	err     error
 	results []TestResult
 	steps   int
+	turns   []Turn // the last ones
 }
 
 func (o outcome) String() string {
 	var b strings.Builder
-	fmt.Fprintf(&b, "output:\n%serror: %s\nsteps: %d\n", o.out, errText(o.err), o.steps)
+	fmt.Fprintf(&b, "output:\n%serror: %s\nsteps: %d\nturns: %v\n", o.out, errText(o.err), o.steps, o.turns)
 	for _, r := range o.results {
-		fmt.Fprintf(&b, "test %q passed=%v cases=%d err=%s\n", r.Name, r.Passed, r.Cases, errText(r.Err))
+		fmt.Fprintf(&b, "test %q passed=%v cases=%d orders=%d err=%s\n", r.Name, r.Passed, r.Cases, r.Orders, errText(r.Err))
 	}
 	return b.String()
 }
@@ -44,7 +45,9 @@ func errText(err error) string {
 	case *AssertError:
 		return fmt.Sprintf("%s at %s", e.Error(), e.At)
 	case *PropertyFailure:
-		return fmt.Sprintf("case %d/%d seed %d: %s, from %s in %d: %s", e.Case, e.Cases, e.Seed, e.Input, e.Original, e.Shrinks, errText(e.Err))
+		return fmt.Sprintf("case %d/%d seed %d: %s, from %s in %d, turns %v: %s", e.Case, e.Cases, e.Seed, e.Input, e.Original, e.Shrinks, e.Turns, errText(e.Err))
+	case *OrderFailure:
+		return fmt.Sprintf("order %d/%d seed %d, turns %v: %s", e.Order, e.Orders, e.Seed, e.Turns, errText(e.Err))
 	}
 	return err.Error()
 }
@@ -57,6 +60,7 @@ type job struct {
 	seed     int64
 	cases    int
 	maxSteps int
+	order    int64 // when not 0, mixes the turns of branches
 }
 
 const manySteps = 50_000_000 // counts steps without getting in the way
@@ -71,9 +75,10 @@ func (j job) on(in *Interp, out *bytes.Buffer) outcome {
 		o.results, o.err = in.RunTests(j.prog, "")
 	} else {
 		in.ProvideReal()
+		in.order = order{mix: j.order != 0, seed: j.order, keep: true}
 		o.err = in.Run(j.prog)
 	}
-	o.out, o.steps = out.String(), in.steps
+	o.out, o.steps, o.turns = out.String(), in.steps, in.order.turns
 	return o
 }
 
@@ -253,9 +258,54 @@ func TestEnginesAgreeOnTrickyPrograms(t *testing.T) {
 		"top level functions":   "def a():\n    return b()\ndef b():\n    return \"b1\"\nprint(a())\ndef b():\n    return \"b2\"\nprint(a())",
 		"builtin replaced":      "len = lambda x: \"mine\"\ndef f():\n    return len([1])\nprint(f())",
 		"assert in function":    "def f():\n    assert 1 == 2\nf()",
+
+		// Branches share the variables around them, which the VM keeps in a
+		// different place than other variables.
+		"branch sets variables":   "def f(a):\n    b = 1\n    parallel:\n        a = 10\n        b += 1\n        c = a\n    return [a, b, c]\nprint(f(5))",
+		"branch at top level":     "x = 1\nparallel:\n    x = 2\n    y = 3\nprint(x, y)",
+		"branch never set":        "def f():\n    race:\n        pass\n        y = 1\n    return y\ny = \"out\"\nprint(f())",
+		"branch not defined":      "def f():\n    parallel:\n        print(zz)\nf()",
+		"branch in branch":        "def f(a):\n    parallel:\n        do:\n            race:\n                a += 1\n                a += 10\n        b = a\n    return [a, b]\nprint(f(1))",
+		"branch captures":         "def f(n):\n    fs = []\n    parallel:\n        fs.push(lambda: n)\n        do:\n            def g():\n                return n * 2\n            fs.push(g)\n    n = 5\n    return fs.map(lambda h: h())\nprint(f(1))",
+		"branch in closure":       "def f(n):\n    def g(k):\n        parallel:\n            a = n + k\n            b = n * k\n        return [a, b]\n    return g(3)\nprint(f(4))",
+		"branch in loop":          "def f():\n    out = []\n    for i in range(4):\n        parallel:\n            out.push(i)\n            out.push(i * 10)\n        if i == 2: break\n    return out\nprint(f())",
+		"loop in branch":          "def f():\n    t = 0\n    parallel:\n        for i in range(5):\n            if i == 3: break\n            t += i\n        for k in [1, 2]:\n            if k == 1: continue\n            t += k * 100\n    return [t, i, k]\nprint(f())",
+		"break out of branch":     "for i in range(2):\n    parallel:\n        break\n        print(i)",
+		"return from branch":      "def f():\n    parallel:\n        return 1\n        print(\"never\")\n    return 2\nprint(f())",
+		"return nothing branch":   "def f():\n    race:\n        return\n    return 2\nprint(f())",
+		"return type of branch":   "def f() -> int:\n    race:\n        return \"x\"\nf()",
+		"return from test level":  "race:\n    return 1\nprint(\"never\")",
+		"fail in branch":          "def f(x):\n    parallel:\n        x += 1\n        fail Bad(\"{x}\")\n    return x\nprint(f(1) ?? \"failed\")\nf(1)",
+		"try in branch":           "def f():\n    parallel:\n        a = parse_int(\"1\")?\n        b = parse_int(\"z\")?\n    return a + b\nr = try f()\nprint(r.name)",
+		"unhandled in branch":     "race:\n    parse_int(\"x\")",
+		"crash in branch":         "def f(x):\n    parallel:\n        print(1)\n        print(1 / x)\n        print(3)\nf(0)",
+		"assert in branch":        "parallel:\n    assert 1 == 2, \"no\"",
+		"match in branch":         "struct P:\n    a: any\n    b: any\ndef f(p):\n    parallel:\n        match p:\n            case P(x, 2) | P(2, x): x += 1\n        match p:\n            case P(a=y) if y > 0: z = y\n    return [x, y, z]\nprint(f(P(1, 2)), f(P(2, 1)))",
+		"provide in branch":       "service S:\n    def n() -> int\nlayer L(v) for S:\n    got = []\n    def n() -> int:\n        got.push(v)\n        return v\ndef f():\n    provide L(1):\n        parallel:\n            provide L(2) as l:\n                a = S.n() + S.n()\n            b = S.n()\n        c = S.n()\n    return [a, b, c, l.got]\nprint(f())",
+		"provide left by branch":  "service S:\n    def n() -> int\nlayer L(v) for S:\n    def n() -> int:\n        return v\ndef f():\n    race:\n        provide L(2):\n            return S.n()\n        provide L(3):\n            return S.n()\nprovide L(1):\n    print(f(), S.n())",
+		"operands across turns":   "provide FixedClock(0):\n    a = 1\n    parallel:\n        do:\n            b = [a, Clock.now(), a]\n            a += 1 + Clock.now()\n            s = \"{a} {Clock.now()} {a}\"\n        for i in range(5):\n            Clock.now()\n            a = a * 2\n    print(a, b, s)",
+		"turns in map":            "provide FixedClock(0):\n    log = []\n    parallel:\n        [1, 2, 3].each(lambda x: log.push([x, Clock.now()]))\n        [4, 5, 6].map(lambda x: log.push([x, Clock.now()]))\n    print(log)",
+		"cancelled in map":        "provide FixedClock(0):\n    log = []\n    race:\n        [30, 30, 30].each(lambda x: log.push([x, Clock.sleep(x)]))\n        Clock.sleep(70)\n    print(log, Clock.now())",
+		"cancelled deep":          "def f(n):\n    if n == 0:\n        Clock.sleep(100)\n        print(\"never\")\n        return 0\n    return 1 + f(n - 1)\nprovide FixedClock(0):\n    race:\n        f(50)\n        parallel:\n            f(3)\n            f(4)\n        Clock.sleep(5)\n    print(Clock.now())",
+		"branches of branches":    "def f(n):\n    if n == 0: return 1\n    parallel:\n        a = f(n - 1)\n        b = f(n - 1)\n    return a + b + Clock.now() - Clock.now()\nprovide FixedClock(0):\n    print(f(7))",
+		"too many branches":       "def f():\n    parallel:\n        f()\n        f()\nf()",
+		"deep branches":           "def f(n):\n    parallel:\n        f(n + 1)\nf(0)",
+		"empty pass branch":       "parallel:\n    pass\nprint(\"ok\")",
+		"layer state in branches": "service S:\n    def next() -> int\nlayer L for S:\n    box = [0]\n    def next() -> int:\n        box[0] += 1\n        return box[0]\nprovide L:\n    parallel:\n        a = [S.next(), S.next()]\n        b = [S.next(), S.next()]\n    print(a, b)",
 	}
 	for name, src := range cases {
-		t.Run(name, func(t *testing.T) { job{prog: mustParse(t, src)}.both(t) })
+		t.Run(name, func(t *testing.T) {
+			job{prog: mustParse(t, src)}.both(t)
+			if strings.Contains(src, "race:") || strings.Contains(src, "parallel:") {
+				seeds := int64(20)
+				if strings.Contains(name, "too many") || strings.Contains(name, "deep") {
+					seeds = 1 // these start thousands of branches
+				}
+				for seed := int64(1); seed <= seeds; seed++ {
+					job{prog: mustParse(t, src), order: seed}.both(t)
+				}
+			}
+		})
 	}
 }
 
@@ -338,6 +388,30 @@ test "bad generator" for x in range(3):
     pass
 test "broken generator" for x in ints(3, 1):
     pass
+seen = []
+def note(x) needs Clock:
+    Clock.sleep(1)
+    seen.push(x)
+test "order matters":
+    provide FixedClock(0):
+        parallel:
+            note(1)
+            note(2)
+        print("seen", seen)
+        assert seen == [1, 2]
+test "order doesn't matter":
+    provide FixedClock(0):
+        parallel:
+            note(1)
+            note(2)
+        assert sorted(seen) == [1, 2]
+test "order and inputs" for x in ints(0, 9):
+    provide FixedClock(0):
+        race:
+            Clock.sleep(x)
+            do:
+                Clock.sleep(5)
+                fail Slow("{x}")
 `
 	for seed := int64(0); seed < 10; seed++ {
 		job{prog: mustParse(t, src), tests: true, seed: seed, cases: 60}.both(t)
@@ -464,7 +538,7 @@ func (g *progGen) block(n int) {
 }
 
 func (g *progGen) stmt(n int) {
-	kind := g.r.Intn(22)
+	kind := g.r.Intn(25)
 	if n <= 0 {
 		kind = g.r.Intn(9)
 	}
@@ -546,6 +620,26 @@ func (g *progGen) stmt(n int) {
 	case 21:
 		g.line("g = lambda: %s", g.intExpr(2))
 		g.line("print(g())")
+	case 22, 23, 24:
+		g.line("%s:", g.pick("parallel", "parallel", "race"))
+		g.depth++
+		loops := g.loops
+		g.loops = 0
+		for i := 1 + g.r.Intn(3); i > 0; i-- {
+			if g.chance(60) {
+				g.line("do:")
+				if g.chance(50) {
+					g.depth++
+					g.line("%s", g.pick("Clock.sleep("+fmt.Sprint(g.r.Intn(4))+")", "a = S.next()", "print(Clock.now())"))
+					g.depth--
+				}
+				g.block(n)
+			} else {
+				g.stmt(n - 1)
+			}
+		}
+		g.loops = loops
+		g.depth--
 	}
 }
 
@@ -576,7 +670,7 @@ s = "s"
 xs = [1, 2, 3]
 m = {"k": 5}
 p = P(1)
-provide L(10):
+provide L(10), FixedClock(0):
 `)
 	g.depth = 1
 	for i := 3 + g.r.Intn(6); i > 0; i-- {
@@ -600,7 +694,7 @@ func TestEnginesAgreeOnRandomPrograms(t *testing.T) {
 			t.Fatalf("seed %d: the generator wrote a bad program: %v\n%s", seed, err, src)
 		}
 		ok := t.Run("", func(t *testing.T) {
-			if o := (job{prog: prog, maxSteps: 3000}).both(t); o.err == nil {
+			if o := (job{prog: prog, maxSteps: 3000, order: int64(seed % 5)}).both(t); o.err == nil {
 				finished++
 			}
 		})

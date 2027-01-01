@@ -274,7 +274,8 @@ type PropertyFailure struct {
 	Input    string
 	Original string
 	Shrinks  int
-	Err      error // the failure when run with the smallest input
+	Turns    []Turn // the last turns of race and parallel branches, if it has any
+	Err      error  // the failure when run with the smallest input
 }
 
 func (p *PropertyFailure) Error() string {
@@ -289,10 +290,14 @@ func describeInputs(t *ast.Test, vals []Value) string {
 	return strings.Join(parts, ", ")
 }
 
-// runOnce runs a test body with the given inputs, starting from no services.
-func (in *Interp) runOnce(t *ast.Test, vals []Value) error {
+// runOnce runs a test body with the given inputs, starting from no services
+// and with top-level values as the file left them. n says how branches take
+// turns: in the order they are written for 1, mixed by the seed for the rest.
+func (in *Interp) runOnce(t *ast.Test, vals []Value, n int) error {
 	in.providers = nil
 	in.depth = 0
+	in.order = order{mix: n > 1, seed: in.Seed + int64(n), keep: true}
+	in.start.restore()
 	v, err := in.runTestBody(t, vals)
 	if err == nil {
 		if ev, ok := v.(*ErrorValue); ok {
@@ -342,21 +347,18 @@ func (in *Interp) runProperty(t *ast.Test) error {
 		}
 		gens[i] = g
 	}
-	cases := in.Cases
-	if cases <= 0 {
-		cases = DefaultCases
-	}
+	cases := in.cases()
 	r := rand.New(rand.NewSource(in.Seed))
 	for n := 1; n <= cases; n++ {
 		vals := make([]Value, len(gens))
 		for i, g := range gens {
 			vals[i] = g.generate(r)
 		}
-		err := in.runOnce(t, vals)
+		err := in.runOnce(t, vals, n)
 		if err == nil {
 			continue
 		}
-		original := describeInputs(t, vals)
+		original, turns := describeInputs(t, vals), in.order.turns
 		steps := 0
 		for changed := true; changed && steps < maxShrinkSteps; {
 			changed = false
@@ -364,15 +366,15 @@ func (in *Interp) runProperty(t *ast.Test) error {
 				for _, cand := range g.shrink(vals[i]) {
 					trial := append([]Value(nil), vals...)
 					trial[i] = cand
-					if e := in.runOnce(t, trial); e != nil {
-						vals, err, changed = trial, e, true
+					if e := in.runOnce(t, trial, n); e != nil {
+						vals, err, turns, changed = trial, e, in.order.turns, true
 						steps++
 						break
 					}
 				}
 			}
 		}
-		return &PropertyFailure{Case: n, Cases: cases, Seed: in.Seed, Input: describeInputs(t, vals), Original: original, Shrinks: steps, Err: err}
+		return &PropertyFailure{Case: n, Cases: cases, Seed: in.Seed, Input: describeInputs(t, vals), Original: original, Shrinks: steps, Turns: turns, Err: err}
 	}
 	return nil
 }

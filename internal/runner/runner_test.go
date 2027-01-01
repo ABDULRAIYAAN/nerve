@@ -51,6 +51,37 @@ func TestDeepRecursionIsAnError(t *testing.T) {
 	}
 }
 
+func TestBranches(t *testing.T) {
+	src := `def add() needs Fs:
+    n = parse_int(Fs.read_text("n") ?? "0") ?? 0
+    Fs.write_text("n", "{n + 1}") ?? nil
+test "adds twice":
+    provide MemFs:
+        parallel:
+            add()
+            add()
+        assert (Fs.read_text("n") ?? "") == "2"
+test "fine":
+    provide FixedClock(0):
+        race:
+            Clock.sleep(10)
+            Clock.sleep(20)
+        assert Clock.now() == 10
+`
+	r := Run(src, "test", 1)
+	for _, want := range []string{"failed in order 1 of 100", "the branch on line 7 calls Fs.read_text (line 2)", "PASS  fine (100 orders)"} {
+		if !strings.Contains(r.Output, want) {
+			t.Errorf("no %q in:\n%s", want, r.Output)
+		}
+	}
+	// Endless blocks stop too.
+	for _, src := range []string{"while true:\n    parallel:\n        pass\n", "def f():\n    parallel:\n        f()\n        f()\nf()\n"} {
+		if r := Run(src, "run", 1); r.OK {
+			t.Errorf("%q should have stopped", src)
+		}
+	}
+}
+
 func TestFormatMode(t *testing.T) {
 	r := Run("x=1+2\n", "fmt", 1)
 	if !r.OK || r.Output != "x = 1 + 2\n" {

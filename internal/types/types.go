@@ -296,6 +296,10 @@ func (c *checker) collect(stmts []ast.Stmt) {
 				for _, mc := range s.Cases {
 					walk(mc.Body)
 				}
+			case *ast.Fork:
+				for _, b := range s.Branches {
+					walk(b.Body)
+				}
 			}
 		}
 	}
@@ -402,6 +406,10 @@ func (c *checker) learn(fn *ast.Def, body []ast.Stmt, outer map[string]*T) map[s
 						set(n, unknown)
 					}
 					walk(mc.Body)
+				}
+			case *ast.Fork:
+				for _, b := range s.Branches {
+					walk(b.Body)
 				}
 			}
 		}
@@ -567,6 +575,10 @@ func (c *checker) stmt(sc *scope, s ast.Stmt) {
 			}
 		}
 		c.block(sc, s.Body)
+	case *ast.Fork:
+		for _, b := range s.Branches {
+			c.block(sc, b.Body)
+		}
 	case *ast.Layer:
 		outer := map[string]*T{}
 		for k, v := range c.globals {

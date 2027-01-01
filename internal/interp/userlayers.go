@@ -136,6 +136,9 @@ func (in *Interp) userServiceMethod(svcName, name string, at token.Pos) (Value, 
 				return nil, rtErr(at, "%s.%s expects %s to be %s, but got %s %s", svcName, name, p.Name, p.Type, TypeName(args[i]), Repr(args[i]))
 			}
 		}
+		if err := in.takeTurn(svcName+"."+name, at); err != nil {
+			return nil, err
+		}
 		return impl.Call(in, name, at, args)
 	}}, nil
 }

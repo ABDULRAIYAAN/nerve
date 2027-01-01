@@ -84,3 +84,19 @@ test "p" for n in ints(0, 10), t in strs(3), xs in lists(ints(0, 3), 4):
     assert n + 1 > n
     assert len(t + "x") > 0
     assert len(xs + [1]) > 0
+def mixed(flag: bool) -> list fails Never:
+    kept = nil
+    parallel:
+        n = 1
+        do:
+            word = "a"
+            word = word + "b"
+        kept = "set"
+    race:
+        later = 1
+        later = "one"
+    race:
+        return [n + 1, word + "c", kept, later]
+        do:
+            fail Never("x")
+print(mixed(true) ?? [])

@@ -284,6 +284,10 @@ frames:
 				sp--
 				fr.cells[ins.A].v = stack[sp]
 				continue
+			case bytecode.SetFree:
+				sp--
+				fr.f.free[ins.A].v = stack[sp]
+				continue
 			case bytecode.SetGlobal:
 				sp--
 				globals[ins.A].v = stack[sp]
@@ -482,18 +486,7 @@ frames:
 
 			case bytecode.Closure:
 				inner := fn.Fns[ins.A]
-				f := &Function{Def: inner.Def, Env: fr.f.unit.env, code: inner, unit: fr.f.unit}
-				if len(inner.Captures) > 0 {
-					f.free = make([]*Cell, len(inner.Captures))
-					for i, r := range inner.Captures {
-						if r.Kind == bytecode.RefCell {
-							f.free[i] = &fr.cells[r.Index]
-						} else {
-							f.free[i] = fr.f.free[r.Index]
-						}
-					}
-				}
-				stack[sp] = f
+				stack[sp] = fr.closure(inner)
 				sp++
 				continue
 			case bytecode.Method:
@@ -666,6 +659,22 @@ frames:
 				in.providers = in.providers.parent
 				continue
 
+			case bytecode.Fork:
+				// Each branch has a machine of its own, so this one's stack
+				// stays as it is.
+				m.sp = sp
+				var v Value
+				if v, err = in.vmFork(fr, &fn.Forks[ins.B]); err != nil {
+					break
+				}
+				if v == nil {
+					ip = int(ins.A)
+					continue
+				}
+				stack[sp] = v
+				sp++
+				continue
+
 			// ---------- patterns ----------
 
 			case bytecode.PatBind:
@@ -789,6 +798,32 @@ frames:
 			continue frames
 		}
 	}
+}
+
+// closure makes a function value of code defined inside fr's code, giving it
+// the variables it uses.
+func (fr *frame) closure(code *bytecode.Fn) *Function {
+	f := &Function{Def: code.Def, Env: fr.f.unit.env, code: code, unit: fr.f.unit}
+	if len(code.Captures) > 0 {
+		f.free = make([]*Cell, len(code.Captures))
+		for i, r := range code.Captures {
+			if r.Kind == bytecode.RefCell {
+				f.free[i] = &fr.cells[r.Index]
+			} else {
+				f.free[i] = fr.f.free[r.Index]
+			}
+		}
+	}
+	return f
+}
+
+// vmFork runs a race or parallel block. A branch is code of its own that
+// captures the variables around it, like an inner function does.
+func (in *Interp) vmFork(fr *frame, code *bytecode.ForkCode) (Value, error) {
+	return in.fork(code.Stmt, func(i int) (Value, error) {
+		v, _, err := in.vmEnter(fr.closure(code.Branches[i]), nil)
+		return v, err
+	})
 }
 
 // top is the frame that is running.

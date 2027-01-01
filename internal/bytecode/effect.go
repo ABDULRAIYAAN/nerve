@@ -17,7 +17,7 @@ func StackEffect(ins Instr, jumped bool) int {
 	case Const, Nil, Pick, Local, Cell, Free, Global, Map, Closure, ProvideBegin,
 		Struct, Service, Layer, Import, ImportName, Method:
 		return 1
-	case Pop, Put, SetLocal, SetCell, SetGlobal, Discard, JumpIfFalse, Return, AssertFail, ProvideEnter,
+	case Pop, Put, SetLocal, SetCell, SetFree, SetGlobal, Discard, JumpIfFalse, Return, AssertFail, ProvideEnter,
 		PatLit, PatNil, PatName, PatStruct,
 		Add, Sub, Mul, Div, Mod, Eq, NotEq, Lt, LtEq, Gt, GtEq, In, Index:
 		return -1
@@ -49,6 +49,8 @@ func StackEffect(ins Instr, jumped bool) int {
 		return 1 - b
 	case PatBind:
 		return pick(-1, 0)
+	case Fork:
+		return pick(0, 1)
 	}
 	return 0
 }
@@ -59,7 +61,7 @@ func JumpTarget(ins Instr) (target int, jumps, falls bool) {
 	switch ins.Op {
 	case Jump:
 		return int(ins.A), true, false
-	case JumpIfFalse, And, Or, Coalesce, Next, AssertCmp, AssertTrue, PatBind, PatLit, PatNil, PatName, PatStruct, IfUnset:
+	case JumpIfFalse, And, Or, Coalesce, Next, AssertCmp, AssertTrue, PatBind, PatLit, PatNil, PatName, PatStruct, IfUnset, Fork:
 		return int(ins.A), true, true
 	case RangeIter:
 		return int(ins.B), true, true
@@ -114,6 +116,13 @@ func Verify(f *Fn) error {
 	for _, inner := range f.Fns {
 		if bad == nil {
 			bad = Verify(inner)
+		}
+	}
+	for _, fork := range f.Forks {
+		for _, b := range fork.Branches {
+			if bad == nil {
+				bad = Verify(b)
+			}
 		}
 	}
 	for _, d := range f.Decls {

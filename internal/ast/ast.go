@@ -298,6 +298,34 @@ type Provide struct {
 	Body   []Stmt
 }
 
+// Fork runs several pieces of code, called branches, at the same time. With
+// `parallel` it waits for all of them; with `race` the first to finish wins
+// and the others are cancelled.
+//
+//	parallel:
+//	    a = load("a.txt")?
+//	    b = load("b.txt")?
+type Fork struct {
+	At       token.Pos
+	Race     bool
+	Branches []Branch
+}
+
+// Branch is one statement in a race or parallel block, or the several
+// statements inside a `do:`.
+type Branch struct {
+	At   token.Pos
+	Body []Stmt
+}
+
+// Word is the keyword the block starts with.
+func (s *Fork) Word() string {
+	if s.Race {
+		return "race"
+	}
+	return "parallel"
+}
+
 // Fail stops the current function with an error: `fail NotFound("no such user")`.
 type Fail struct {
 	At   token.Pos
@@ -306,8 +334,10 @@ type Fail struct {
 }
 
 func (s *Provide) Pos() token.Pos { return s.At }
+func (s *Fork) Pos() token.Pos    { return s.At }
 func (s *Fail) Pos() token.Pos    { return s.At }
 func (*Provide) stmtNode()        {}
+func (*Fork) stmtNode()           {}
 func (*Fail) stmtNode()           {}
 
 // Try is `expr?`: if expr is an error, return it from the current function.

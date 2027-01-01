@@ -106,6 +106,12 @@ type Interp struct {
 	// vm is the bytecode machine, or nil when the tree-walker runs the program.
 	vm *machine
 
+	// sched takes care of race and parallel blocks. It is nil while none is
+	// running. order says how their branches take turns.
+	sched *scheduler
+	order order
+	start *snapshot // what the top level left behind, for tests
+
 	// MaxSteps stops a run after this many loop turns and calls (0 = no
 	// limit). The browser playground uses it so an endless loop can't hang the page.
 	MaxSteps int
@@ -501,6 +507,16 @@ func (in *Interp) exec(s ast.Stmt, env *Env) (ctrl, Value, error) {
 		c, v, err := in.execBlock(s.Body, env)
 		in.providers = saved
 		return c, v, err
+
+	case *ast.Fork:
+		v, err := in.fork(s, func(i int) (Value, error) {
+			_, v, err := in.execBlock(s.Branches[i].Body, env)
+			return v, err
+		})
+		if err != nil || v == nil {
+			return ctrlNone, nil, err
+		}
+		return ctrlReturn, v, nil
 	}
 	return ctrlNone, nil, rtErr(s.Pos(), "can't run this statement yet")
 }
@@ -925,6 +941,9 @@ func (in *Interp) attr(x Value, name string, at token.Pos) (Value, error) {
 			}
 			if m.Arity >= 0 && len(args) != m.Arity {
 				return nil, rtErr(at, "%s.%s takes %d argument%s but got %d", o.Name, name, m.Arity, plural(m.Arity), len(args))
+			}
+			if err := in.takeTurn(o.Name+"."+name, at); err != nil {
+				return nil, err
 			}
 			return impl.Call(in, name, at, args)
 		}}, nil

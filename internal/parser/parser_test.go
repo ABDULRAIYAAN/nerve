@@ -1,6 +1,7 @@
 package parser
 
 import (
+	"fmt"
 	"strings"
 	"testing"
 
@@ -80,6 +81,24 @@ test "name":
 	}
 }
 
+func TestForks(t *testing.T) {
+	prog, err := Parse("parallel:\n    a = 1\n    do:\n        b = 2\n        c = 3\n\n    race:\n        pass\n    do: pass\nd = 4\n")
+	if err != nil {
+		t.Fatal(err)
+	}
+	f := prog.Stmts[0].(*ast.Fork)
+	var got []int
+	for _, b := range f.Branches {
+		got = append(got, len(b.Body), b.At.Line)
+	}
+	if fmt.Sprint(got) != "[1 2 2 3 1 7 1 9]" || f.Race || len(prog.Stmts) != 2 {
+		t.Errorf("branches (length, line): %v, race: %v, %d statements", got, f.Race, len(prog.Stmts))
+	}
+	if inner := f.Branches[2].Body[0].(*ast.Fork); !inner.Race {
+		t.Error("the inner block should be a race")
+	}
+}
+
 func TestSyntaxErrors(t *testing.T) {
 	cases := map[string]string{
 		"if x\n    y\n":                       "expected ':'",
@@ -91,6 +110,11 @@ func TestSyntaxErrors(t *testing.T) {
 		"x = \"{}\"\n":                        "empty {}",
 		"provide 3:\n    x\n":                 "layer names",
 		"match x:\n    case -n:\n        y\n": "must be a plain value",
+		"parallel x:\n    y\n":                "expected ':' after 'parallel'",
+		"race: x\n":                           "put each branch on its own line",
+		"race:\nx\n":                          "for the branches of race",
+		"do:\n    x\n":                        "must be directly inside a `race:` or `parallel:` block",
+		"race:\n    if a:\n        do:\n            x\n": "must be directly inside",
 	}
 	for src, want := range cases {
 		_, err := Parse(src)

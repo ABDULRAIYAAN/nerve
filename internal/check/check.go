@@ -1,6 +1,6 @@
 // Package check finds mistakes before a Nerve program runs.
 //
-// It checks three things:
+// It checks four things:
 //
 //  1. needs: a function that touches a service (Fs, Clock, Random, Env), or
 //     calls a function that does, must say so with `needs` in its signature.
@@ -10,6 +10,8 @@
 //     function lists with `fails`.
 //  3. names: every name must be defined somewhere, and break, continue and
 //     return must be in the right place.
+//  4. branches: two branches of a `parallel` block may not fight over the same
+//     variable (see branches.go).
 package check
 
 import (
@@ -65,6 +67,7 @@ type scope struct {
 	allowed  map[string]bool // services this code may touch
 	inLoop   bool
 	topLevel bool
+	branchOf string // "race" or "parallel" directly inside a branch
 }
 
 // Check returns every problem found in prog, in source order.
@@ -361,6 +364,10 @@ func (c *checker) collect(stmts []ast.Stmt) {
 				c.patternNames(mc.Pat)
 				c.collect(mc.Body)
 			}
+		case *ast.Fork:
+			for _, b := range s.Branches {
+				c.collect(b.Body)
+			}
 		}
 	}
 }
@@ -567,13 +574,9 @@ func (c *checker) stmt(s ast.Stmt, sc *scope) {
 			c.expr(s.Value, sc, true)
 		}
 	case *ast.Break:
-		if !sc.inLoop {
-			c.errorf(s.At, "'break' is only allowed inside a loop")
-		}
+		c.inLoop("break", s.At, sc)
 	case *ast.Continue:
-		if !sc.inLoop {
-			c.errorf(s.At, "'continue' is only allowed inside a loop")
-		}
+		c.inLoop("continue", s.At, sc)
 	case *ast.Assert:
 		c.expr(s.Cond, sc, false)
 		if s.Msg != nil {
@@ -643,6 +646,8 @@ func (c *checker) stmt(s ast.Stmt, sc *scope) {
 			}
 		}
 		c.stmts(s.Body, &inner)
+	case *ast.Fork:
+		c.fork(s, sc)
 	case *ast.Service:
 		if !sc.topLevel {
 			c.errorf(s.At, "services must be declared at the top level of a file")
@@ -675,6 +680,16 @@ func (c *checker) stmt(s ast.Stmt, sc *scope) {
 			c.stmts(mc.Body, sc)
 		}
 	case *ast.Pass:
+	}
+}
+
+func (c *checker) inLoop(word string, at token.Pos, sc *scope) {
+	switch {
+	case sc.inLoop:
+	case sc.branchOf != "":
+		c.errorf(at, "'%s' can't jump out of a branch of %s. Set a variable here and check it below the block", word, sc.branchOf)
+	default:
+		c.errorf(at, "'%s' is only allowed inside a loop", word)
 	}
 }
 
