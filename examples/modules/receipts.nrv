@@ -1,0 +1,17 @@
+# A module with its own service and layers.
+
+service Printer:
+    def line(text: str)
+
+layer FakePrinter for Printer:
+    lines = []
+    def line(text):
+        lines.push(text)
+
+layer ScreenPrinter for Printer:
+    def line(text):
+        print(text)
+
+def print_receipt(title: str, total: float) needs Printer:
+    Printer.line("== {title} ==")
+    Printer.line("total: {total}")

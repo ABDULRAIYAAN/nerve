@@ -154,6 +154,8 @@ func TypeName(v Value) string {
 		return x.Type.Decl.Name
 	case *StructType:
 		return "struct"
+	case *Module:
+		return "module"
 	}
 	return fmt.Sprintf("%T", v)
 }
@@ -224,6 +226,8 @@ func show(v Value, quote bool, depth int) string {
 		return "<generator " + x.Kind + ">"
 	case *LayerInstance:
 		return "<layer " + x.layer.decl.Name + ">"
+	case *Module:
+		return "<module " + x.Name + ">"
 	case *StructType:
 		return "<struct " + x.Decl.Name + ">"
 	case *StructVal:

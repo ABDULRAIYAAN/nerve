@@ -31,3 +31,7 @@ Added a static type checker. Nerve stays dynamically typed, so the checker has o
 Variables were the tricky part. A variable can hold an int on one line and a str later, and in a loop a later line can change what an earlier line sees. So the checker first walks each function body twice just to learn variable types, and any variable given two different types becomes unknown. Only then does it check. A name that is ever used as a parameter or variable is not trusted to mean the function of the same name.
 
 To keep myself honest I wrote a file of about 60 lines of tricky but valid code (reassigned variables, int passed to float, shadowed function names, lambdas, property-test inputs) that must produce zero errors, next to a file of 11 real mistakes that must all be caught. Both run as Go tests, along with every example.
+
+Then modules. `import pricing` loads `pricing.nrv` from the same folder and `from pricing import Item` brings names in directly. A loader reads the whole import graph first, in dependency order, and reports a loop with its path (a -> b -> c -> b). Each module runs once, in its own top-level scope, so its functions see their own globals.
+
+The part I cared about was keeping the checks whole across files. The checker now knows every service a module declares, even ones that aren't imported, so `needs` still lines up when one file calls a function from another. `pricing.parse_qty()` without handling `BadQty` is caught just like a local call, and a mistake inside an imported file is reported with that file's name and line.

@@ -1,0 +1,26 @@
+# A module: any .nrv file next to yours. Import it with `import pricing`.
+
+struct Item:
+    name: str
+    price: float
+    qty: int = 1
+
+TAX = 0.06
+
+def subtotal(items: list) -> float:
+    total = 0.0
+    for it in items:
+        total += it.price * it.qty
+    return total
+
+def with_tax(amount: float) -> float:
+    return amount * (1 + TAX)
+
+def parse_qty(text: str) -> int fails BadQty:
+    n = parse_int(text) ?? -1
+    if n < 1:
+        fail BadQty("{text} is not a quantity")
+    return n
+
+test "subtotal adds price times quantity":
+    assert subtotal([Item("pen", 2.0, 3), Item("pad", 5.0)]) == 11.0

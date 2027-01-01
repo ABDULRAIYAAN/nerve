@@ -198,6 +198,20 @@ provide MemFs, FileMailer:               # FileMailer needs Fs, so this provide 
 
 The checker makes sure every layer implements every operation with the right parameters, that a layer only fails with errors its service lists, and that whatever a layer needs is provided next to it. See `examples/services.nrv` for a layer that takes arguments.
 
+### Modules
+
+Split a program into files. `import pricing` loads `pricing.nrv` from the same folder.
+
+```python
+import pricing                                   # use as pricing.subtotal(...)
+from pricing import Item                          # or bring names in directly
+from receipts import Printer, FakePrinter, print_receipt
+
+total = pricing.with_tax(pricing.subtotal([Item("coffee", 12.5, 2)]))
+```
+
+Every check works across files: calling `pricing.parse_qty()` without handling its `BadQty` error is a check error, and so is calling an imported function that needs `Fs` from one that doesn't declare it. Import services and layers with `from`, so `provide` can use them. An import loop (a imports b, b imports a) is an error. See `examples/modules/`.
+
 ### Errors
 
 ```python
@@ -280,6 +294,7 @@ Nerve is written in Go with no dependencies.
 
 | Stage | Package | What it does |
 |---|---|---|
+| Loader | `internal/loader` | Reads a file and everything it imports, in dependency order, and finds import loops |
 | Lexer | `internal/lexer` | Turns text into tokens, tracking indentation to emit `indent` and `dedent` |
 | Parser | `internal/parser` | Recursive descent with precedence climbing, builds the syntax tree |
 | Checker | `internal/check` | Verifies `needs`, `fails`, layers, names and placement before anything runs |

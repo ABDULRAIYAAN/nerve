@@ -1,0 +1,26 @@
+# Split a program into files. Run it from anywhere:
+#
+#   nerve run examples/modules/main.nrv
+#   nerve test examples/modules/main.nrv
+
+import pricing
+from pricing import Item
+from receipts import Printer, FakePrinter, ScreenPrinter, print_receipt
+
+cart = [Item("coffee", 12.5, 2), Item("cake", 9.0)]
+total = pricing.with_tax(pricing.subtotal(cart))
+
+provide ScreenPrinter:
+    print_receipt("Cafe", total)
+
+qty = pricing.parse_qty("3") ?? 1
+print("qty", qty)
+
+test "the receipt prints its title and total":
+    provide FakePrinter as p:
+        print_receipt("Test", 10.0)
+        assert p.lines == ["== Test ==", "total: 10.0"]
+
+test "bad quantities fail with BadQty":
+    r = try pricing.parse_qty("zero")
+    assert r.name == "BadQty"

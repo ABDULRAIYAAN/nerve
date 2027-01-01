@@ -19,7 +19,7 @@ import (
 	"github.com/ABDULRAIYAAN/nerve/internal/check"
 	"github.com/ABDULRAIYAAN/nerve/internal/diag"
 	"github.com/ABDULRAIYAAN/nerve/internal/interp"
-	"github.com/ABDULRAIYAAN/nerve/internal/parser"
+	"github.com/ABDULRAIYAAN/nerve/internal/loader"
 	"github.com/ABDULRAIYAAN/nerve/internal/types"
 )
 
@@ -84,39 +84,49 @@ func run(args []string) int {
 	return 2
 }
 
-// load reads, parses and checks a file, printing any problems.
-func load(path string) (*ast.Program, string, bool) {
-	b, err := os.ReadFile(path)
-	if err != nil {
-		fmt.Fprintf(os.Stderr, "nerve: can't read %s: %v\n", path, err)
-		return nil, "", false
-	}
-	src := string(b)
-	prog, err := parser.Parse(src)
-	if err != nil {
-		printErr(path, src, err)
-		return nil, src, false
-	}
-	errs := check.Check(prog)
-	if len(errs) == 0 {
-		errs = types.Check(prog)
-	}
-	if len(errs) > 0 {
-		for _, e := range errs {
-			printErr(path, src, e)
+// load reads a file and everything it imports, checks them all and prints
+// any problems. It returns the program, its source and the modules it imports.
+func load(path string) (*ast.Program, string, map[string]*ast.Program, bool) {
+	pr, p := loader.Load(path)
+	if p != nil {
+		if p.File != nil {
+			printErr(p.Path, p.File.Src, p.Err)
+		} else {
+			fmt.Fprintln(os.Stderr, "nerve:", p.Err)
 		}
-		fmt.Fprintf(os.Stderr, "%d problem%s found in %s\n", len(errs), plural(len(errs)), path)
-		return nil, src, false
+		return nil, "", nil, false
 	}
-	return prog, src, true
+	mods := pr.Programs()
+	files := []*loader.File{}
+	for _, name := range pr.Order {
+		files = append(files, pr.Modules[name])
+	}
+	files = append(files, pr.Main)
+	total := 0
+	for _, f := range files {
+		errs := check.CheckModules(f.Prog, mods)
+		if len(errs) == 0 {
+			errs = types.CheckModules(f.Prog, mods)
+		}
+		for _, e := range errs {
+			printErr(f.Path, f.Src, e)
+		}
+		total += len(errs)
+	}
+	if total > 0 {
+		fmt.Fprintf(os.Stderr, "%d problem%s found in %s\n", total, plural(total), path)
+		return nil, pr.Main.Src, nil, false
+	}
+	return pr.Main.Prog, pr.Main.Src, mods, true
 }
 
 func cmdRun(path string) int {
-	prog, src, ok := load(path)
+	prog, src, mods, ok := load(path)
 	if !ok {
 		return 1
 	}
 	in := interp.New(os.Stdout)
+	in.Modules = mods
 	in.ProvideReal()
 	if err := in.Run(prog); err != nil {
 		if a, ok := err.(*interp.AssertError); ok {
@@ -136,7 +146,7 @@ func cmdCheck(path string) int {
 	}
 	bad := 0
 	for _, f := range files {
-		if _, _, ok := load(f); !ok {
+		if _, _, _, ok := load(f); !ok {
 			bad++
 		}
 	}
@@ -183,7 +193,7 @@ func cmdTest(args []string) int {
 	start := time.Now()
 	passed, failed, broken := 0, 0, 0
 	for _, f := range files {
-		prog, src, ok := load(f)
+		prog, src, mods, ok := load(f)
 		if !ok {
 			broken++
 			continue
@@ -199,6 +209,7 @@ func cmdTest(args []string) int {
 			continue
 		}
 		in := interp.New(os.Stdout)
+		in.Modules = mods
 		in.Seed, in.Cases = seed, cases
 		results, err := in.RunTests(prog, filter)
 		if err != nil {

@@ -208,3 +208,9 @@ match u:
 		t.Errorf("unexpected problems:\n%s", got)
 	}
 }
+
+func TestImportsWithoutFiles(t *testing.T) {
+	if got := problems(t, "import config\n"); !strings.Contains(got, "imports only work in files run with") {
+		t.Errorf("got %q", got)
+	}
+}

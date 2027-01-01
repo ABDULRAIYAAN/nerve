@@ -149,6 +149,15 @@ func (p *parser) stmt() (ast.Stmt, error) {
 		return p.matchStmt()
 	case token.Case:
 		return nil, p.errHere("'case' must be inside a `match value:` block")
+	case token.Import, token.From:
+		s, err := p.importStmt()
+		if err != nil {
+			return nil, err
+		}
+		if err := p.endOfStatement(); err != nil {
+			return nil, err
+		}
+		return s, nil
 	}
 	s, err := p.simpleStmt()
 	if err != nil {
@@ -432,6 +441,32 @@ func (p *parser) layerStmt() (ast.Stmt, error) {
 		return nil, err
 	}
 	return l, nil
+}
+
+func (p *parser) importStmt() (ast.Stmt, error) {
+	kw := p.next()
+	name, err := p.expect(token.Name, "for the module's name (a file name without .nrv)")
+	if err != nil {
+		return nil, err
+	}
+	im := &ast.Import{At: kw.Pos, Module: name.Text}
+	if kw.Kind == token.Import {
+		return im, nil
+	}
+	if _, err := p.expect(token.Import, "after the module name, like `from config import page_size`"); err != nil {
+		return nil, err
+	}
+	for {
+		n, err := p.expect(token.Name, "for a name to import")
+		if err != nil {
+			return nil, err
+		}
+		im.Names = append(im.Names, n.Text)
+		im.NameAt = append(im.NameAt, n.Pos)
+		if !p.accept(token.Comma) {
+			return im, nil
+		}
+	}
 }
 
 func (p *parser) structStmt() (ast.Stmt, error) {

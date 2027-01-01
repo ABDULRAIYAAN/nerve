@@ -173,8 +173,41 @@ type scope struct {
 }
 
 // Check returns every type mistake it is sure of, in source order.
-func Check(prog *ast.Program) []*diag.Error {
+func Check(prog *ast.Program) []*diag.Error { return CheckModules(prog, nil) }
+
+// CheckModules is Check for a program that imports modules. Names brought in
+// with `from m import a` are checked like the file's own; `m.a` calls through
+// `import m` are not followed.
+func CheckModules(prog *ast.Program, mods map[string]*ast.Program) []*diag.Error {
 	c := &checker{defs: map[string]*ast.Def{}, structs: map[string]*ast.Struct{}, svcs: map[string]*ast.Service{}, shadow: map[string]bool{}}
+	for _, s := range prog.Stmts {
+		im, ok := s.(*ast.Import)
+		if !ok || mods[im.Module] == nil {
+			continue
+		}
+		if im.Names == nil {
+			c.shadow[im.Module] = true
+			continue
+		}
+		for _, name := range im.Names {
+			for _, ms := range mods[im.Module].Stmts {
+				switch m := ms.(type) {
+				case *ast.Def:
+					if m.Name == name {
+						c.defs[name] = m
+					}
+				case *ast.Struct:
+					if m.Name == name {
+						c.structs[name] = m
+					}
+				case *ast.Service:
+					if m.Name == name {
+						c.svcs[name] = m
+					}
+				}
+			}
+		}
+	}
 	c.collect(prog.Stmts)
 	for name := range c.defs {
 		if c.shadow[name] {

@@ -35,7 +35,8 @@ type checker struct {
 	svcs    map[string]*svcInfo   // built-in and user services
 	layers  map[string]*layerInfo // built-in and user layers
 	structs map[string]*ast.Struct
-	locals  map[string]bool // names that are also parameters or variables somewhere
+	locals  map[string]bool         // names that are also parameters or variables somewhere
+	modules map[string]*ast.Program // modules brought in with `import m`
 	errs    []*diag.Error
 }
 
@@ -67,8 +68,12 @@ type scope struct {
 }
 
 // Check returns every problem found in prog, in source order.
-func Check(prog *ast.Program) []*diag.Error {
-	c := &checker{defs: map[string]*ast.Def{}, names: map[string]bool{}, svcs: map[string]*svcInfo{}, layers: map[string]*layerInfo{}, structs: map[string]*ast.Struct{}, locals: map[string]bool{}}
+func Check(prog *ast.Program) []*diag.Error { return CheckModules(prog, nil) }
+
+// CheckModules checks prog, which may import the given modules (by name).
+// With mods nil, as in the playground and the REPL, imports are an error.
+func CheckModules(prog *ast.Program, mods map[string]*ast.Program) []*diag.Error {
+	c := &checker{defs: map[string]*ast.Def{}, names: map[string]bool{}, svcs: map[string]*svcInfo{}, layers: map[string]*layerInfo{}, structs: map[string]*ast.Struct{}, locals: map[string]bool{}, modules: map[string]*ast.Program{}}
 	for _, b := range Builtins {
 		c.names[b] = true
 	}
@@ -84,8 +89,9 @@ func Check(prog *ast.Program) []*diag.Error {
 		c.layers[n] = &layerInfo{service: l.Service, arity: l.Arity}
 		c.names[n] = true
 	}
+	c.imports(prog, mods)
 	c.collect(prog.Stmts)
-	c.collectServices(prog.Stmts)
+	c.collectServices(prog.Stmts, true)
 
 	// The top level of a program may use every built-in service; `nerve run`
 	// provides the real ones. User services must be provided explicitly.
@@ -107,7 +113,7 @@ func (c *checker) errorf(at token.Pos, format string, args ...any) {
 }
 
 // collectServices registers the file's own services and layers.
-func (c *checker) collectServices(stmts []ast.Stmt) {
+func (c *checker) collectServices(stmts []ast.Stmt, addNames bool) {
 	for _, s := range stmts {
 		if sv, ok := s.(*ast.Service); ok {
 			if _, builtin := services.All[sv.Name]; builtin {
@@ -123,7 +129,9 @@ func (c *checker) collectServices(stmts []ast.Stmt) {
 				info.methods[m.Name] = methodInfo{arity: len(m.Params), fails: m.Fails}
 			}
 			c.svcs[sv.Name] = info
-			c.names[sv.Name] = true
+			if addNames {
+				c.names[sv.Name] = true
+			}
 		}
 	}
 	for _, s := range stmts {
@@ -137,12 +145,144 @@ func (c *checker) collectServices(stmts []ast.Stmt) {
 				continue
 			}
 			c.layers[l.Name] = &layerInfo{service: l.Service, arity: len(l.Params), needs: l.Needs, user: l}
-			c.names[l.Name] = true
+			if addNames {
+				c.names[l.Name] = true
+			}
 			if info, ok := c.svcs[l.Service]; ok {
 				info.layers = append(info.layers, l.Name)
 			}
 		}
 	}
+}
+
+// imports registers what each `import` and `from ... import` brings in.
+func (c *checker) imports(prog *ast.Program, mods map[string]*ast.Program) {
+	var svcStmts []ast.Stmt
+	for _, s := range prog.Stmts {
+		im, ok := s.(*ast.Import)
+		if !ok {
+			continue
+		}
+		mod, ok := mods[im.Module]
+		if !ok {
+			if mods == nil {
+				c.errorf(im.At, "imports only work in files run with `nerve run` or `nerve test`")
+			} else {
+				c.errorf(im.At, "can't find module %s", im.Module)
+			}
+			continue
+		}
+		// Every service a module declares is known, so `needs` can be checked
+		// across files, even when the service itself isn't imported.
+		for _, ms := range mod.Stmts {
+			if _, ok := ms.(*ast.Service); ok {
+				svcStmts = append(svcStmts, ms)
+			}
+		}
+		if im.Names == nil {
+			c.modules[im.Module] = mod
+			c.names[im.Module] = true
+			continue
+		}
+		for i, name := range im.Names {
+			member := topLevel(mod, name)
+			if member == nil {
+				c.errorf(im.NameAt[i], "%s has no '%s' to import%s", im.Module, name, suggestFrom(mod, name))
+				continue
+			}
+			c.names[name] = true
+			switch m := member.(type) {
+			case *ast.Def:
+				c.defs[name] = m
+			case *ast.Struct:
+				c.structs[name] = m
+			case *ast.Layer:
+				svcStmts = append(svcStmts, m)
+			}
+		}
+	}
+	c.collectServices(dedupe(svcStmts), false)
+	// Names imported with `from` are usable; services and layers among them
+	// were registered above without their names, so add those now.
+	for _, s := range prog.Stmts {
+		if im, ok := s.(*ast.Import); ok && mods[im.Module] != nil {
+			for _, name := range im.Names {
+				_, isSvc := c.svcs[name]
+				_, isLayer := c.layers[name]
+				if isSvc || isLayer {
+					c.names[name] = true
+				}
+			}
+		}
+	}
+}
+
+func dedupe(stmts []ast.Stmt) []ast.Stmt {
+	seen := map[ast.Stmt]bool{}
+	var out []ast.Stmt
+	for _, s := range stmts {
+		if !seen[s] {
+			seen[s] = true
+			out = append(out, s)
+		}
+	}
+	return out
+}
+
+// topLevel finds the function, struct, service, layer or variable called
+// name at the top level of a module.
+func topLevel(mod *ast.Program, name string) ast.Stmt {
+	for _, s := range mod.Stmts {
+		switch x := s.(type) {
+		case *ast.Def:
+			if x.Name == name {
+				return x
+			}
+		case *ast.Struct:
+			if x.Name == name {
+				return x
+			}
+		case *ast.Service:
+			if x.Name == name {
+				return x
+			}
+		case *ast.Layer:
+			if x.Name == name {
+				return x
+			}
+		case *ast.Assign:
+			if id, ok := x.Target.(*ast.Ident); ok && id.Name == name {
+				return x
+			}
+		}
+	}
+	return nil
+}
+
+func suggestFrom(mod *ast.Program, name string) string {
+	best, bestD := "", 3
+	for _, s := range mod.Stmts {
+		var n string
+		switch x := s.(type) {
+		case *ast.Def:
+			n = x.Name
+		case *ast.Struct:
+			n = x.Name
+		case *ast.Service:
+			n = x.Name
+		case *ast.Layer:
+			n = x.Name
+		default:
+			continue
+		}
+		if d := distance(strings.ToLower(n), strings.ToLower(name)); d < bestD {
+			best, bestD = n, d
+		}
+	}
+	if best == "" || bestD > len(name)/2 {
+		return ""
+	}
+	return ". Did you mean '" + best + "'?"
 }
 
 // collect finds every function and every name that is ever assigned.
@@ -299,7 +439,7 @@ func (c *checker) checkArgs(e *ast.Call) {
 	}
 	if !ok {
 		if len(e.Kwargs) > 0 {
-			if _, isAttr := e.Fn.(*ast.Attr); isAttr {
+			if a, isAttr := e.Fn.(*ast.Attr); isAttr && !c.isModuleAttr(a) {
 				c.errorf(e.At, "named arguments like %s=... only work for structs and functions you define", e.Kwargs[0].Name)
 			}
 		}
@@ -361,6 +501,15 @@ func (c *checker) checkArgs(e *ast.Call) {
 			c.errorf(e.At, "%s needs a value for '%s'", what, n)
 		}
 	}
+}
+
+func (c *checker) isModuleAttr(a *ast.Attr) bool {
+	id, ok := a.X.(*ast.Ident)
+	if !ok {
+		return false
+	}
+	_, isMod := c.modules[id.Name]
+	return isMod
 }
 
 func fieldOrParam(what string) string {
@@ -503,6 +652,10 @@ func (c *checker) stmt(s ast.Stmt, sc *scope) {
 			c.errorf(s.At, "layers must be declared at the top level of a file")
 		}
 		c.layer(s)
+	case *ast.Import:
+		if !sc.topLevel {
+			c.errorf(s.At, "imports must be at the top level of a file")
+		}
 	case *ast.Struct:
 		if !sc.topLevel {
 			c.errorf(s.At, "structs must be declared at the top level of a file")
@@ -651,6 +804,19 @@ func (c *checker) expr(e ast.Expr, sc *scope, returned bool) {
 		c.expr(e.X, sc, false)
 		c.expr(e.Idx, sc, false)
 	case *ast.Attr:
+		if id, ok := e.X.(*ast.Ident); ok {
+			if mod, ok := c.modules[id.Name]; ok && !c.locals[id.Name] {
+				member := topLevel(mod, e.Name)
+				if member == nil {
+					c.errorf(e.At, "%s has no '%s'%s", id.Name, e.Name, suggestFrom(mod, e.Name))
+				} else if d, ok := member.(*ast.Def); ok {
+					for _, n := range d.Needs {
+						c.requireService(n, e.At, sc, id.Name+"."+d.Name+"()")
+					}
+				}
+				return
+			}
+		}
 		c.expr(e.X, sc, false)
 		if id, ok := e.X.(*ast.Ident); ok {
 			if svc, ok := c.svcs[id.Name]; ok {
@@ -747,6 +913,12 @@ func (c *checker) callFails(e *ast.Call) []string {
 		return services.BuiltinFails[fn.Name]
 	case *ast.Attr:
 		if id, ok := fn.X.(*ast.Ident); ok {
+			if mod, ok := c.modules[id.Name]; ok && !c.locals[id.Name] {
+				if d, ok := topLevel(mod, fn.Name).(*ast.Def); ok {
+					return d.Fails
+				}
+				return nil
+			}
 			if svc, ok := c.svcs[id.Name]; ok {
 				return svc.methods[fn.Name].fails
 			}
@@ -795,6 +967,9 @@ func (c *checker) requireService(svc string, at token.Pos, sc *scope, via string
 		return
 	}
 	info := c.svcs[svc]
+	if info == nil {
+		info = &svcInfo{}
+	}
 	example := c.exampleLayer(svc)
 	switch {
 	case sc.inTest:

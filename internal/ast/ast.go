@@ -499,3 +499,17 @@ func (*PatLit) patNode()            {}
 func (*PatName) patNode()           {}
 func (*PatStruct) patNode()         {}
 func (*PatOr) patNode()             {}
+
+// Import brings in another .nrv file from the same folder:
+//
+//	import config                    # use it as config.page_size()
+//	from mailer import Mailer, send  # bring names in directly
+type Import struct {
+	At     token.Pos
+	Module string
+	Names  []string // nil for `import m`
+	NameAt []token.Pos
+}
+
+func (s *Import) Pos() token.Pos { return s.At }
+func (*Import) stmtNode()        {}

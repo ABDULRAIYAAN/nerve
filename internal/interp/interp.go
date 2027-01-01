@@ -57,6 +57,10 @@ type Interp struct {
 	userServices map[string]*ast.Service
 	userLayers   map[string]*ast.Layer
 
+	// Modules holds the parsed files this program may import, by name.
+	Modules map[string]*ast.Program
+	loaded  map[string]*Module
+
 	// MaxSteps stops a run after this many loop turns and calls (0 = no
 	// limit). The browser playground uses it so an endless loop can't hang the page.
 	MaxSteps int
@@ -90,18 +94,56 @@ func New(out io.Writer) *Interp {
 	if out == nil {
 		out = os.Stdout
 	}
-	in := &Interp{Out: out, userServices: map[string]*ast.Service{}, userLayers: map[string]*ast.Layer{}}
-	in.Globals = NewEnv(nil)
+	in := &Interp{Out: out, userServices: map[string]*ast.Service{}, userLayers: map[string]*ast.Layer{}, loaded: map[string]*Module{}}
+	in.Globals = baseEnv()
+	return in
+}
+
+// baseEnv is a fresh top-level scope holding the built-in functions,
+// services and layers. Every file (the program and each module) gets one.
+func baseEnv() *Env {
+	env := NewEnv(nil)
 	for name, b := range builtins() {
-		in.Globals.Set(name, b)
+		env.Set(name, b)
 	}
 	for name := range services.All {
-		in.Globals.Set(name, &ServiceRef{Name: name})
+		env.Set(name, &ServiceRef{Name: name})
 	}
 	for name := range services.Layers {
-		in.Globals.Set(name, &LayerRef{Name: name})
+		env.Set(name, &LayerRef{Name: name})
 	}
-	return in
+	return env
+}
+
+// Module is an imported file: `import config` makes config.page_size work.
+type Module struct {
+	Name string
+	Env  *Env
+	done bool
+}
+
+func (in *Interp) loadModule(name string, at token.Pos) (*Module, error) {
+	if m, ok := in.loaded[name]; ok {
+		if !m.done {
+			return nil, rtErr(at, "%s is imported while it is still loading (an import loop)", name)
+		}
+		return m, nil
+	}
+	prog, ok := in.Modules[name]
+	if !ok {
+		return nil, rtErr(at, "can't import %s here; imports work in files run with `nerve run` or `nerve test`", name)
+	}
+	m := &Module{Name: name, Env: baseEnv()}
+	in.loaded[name] = m
+	c, v, err := in.execBlock(prog.Stmts, m.Env)
+	if err != nil {
+		return nil, Unhandled(err)
+	}
+	if ev, ok := v.(*ErrorValue); ok && c == ctrlReturn {
+		return nil, diag.New("unhandled error", ev.At, "in module %s: %s", name, ev.String())
+	}
+	m.done = true
+	return m, nil
 }
 
 // ProvideReal makes the real file system, clock, randomness and environment
@@ -309,6 +351,24 @@ func (in *Interp) exec(s ast.Stmt, env *Env) (ctrl, Value, error) {
 
 	case *ast.Struct:
 		env.Set(s.Name, &StructType{Decl: s})
+		return ctrlNone, nil, nil
+
+	case *ast.Import:
+		m, err := in.loadModule(s.Module, s.At)
+		if err != nil {
+			return ctrlNone, nil, err
+		}
+		if s.Names == nil {
+			env.Set(s.Module, m)
+			return ctrlNone, nil, nil
+		}
+		for i, name := range s.Names {
+			v, ok := m.Env.vars[name]
+			if !ok {
+				return ctrlNone, nil, rtErr(s.NameAt[i], "%s has no '%s' to import", s.Module, name)
+			}
+			env.Set(name, v)
+		}
 		return ctrlNone, nil, nil
 
 	case *ast.Match:
@@ -750,6 +810,12 @@ func (in *Interp) attr(x Value, name string, at token.Pos) (Value, error) {
 	}
 	if sv, ok := x.(*StructVal); ok {
 		return sv.get(name, at)
+	}
+	if m, ok := x.(*Module); ok {
+		if v, ok := m.Env.vars[name]; ok {
+			return v, nil
+		}
+		return nil, rtErr(at, "module %s has no '%s'", m.Name, name)
 	}
 	if f := method(x, name); f != nil {
 		return &BoundMethod{Recv: x, Name: name, Fn: f}, nil

@@ -21,13 +21,13 @@ checked off when it has tests and every existing test still passes.
 - [x] Interactive REPL: `nerve` with no file, `:reset` and `:quit`
 - [x] Browser playground: Nerve compiled to WebAssembly with a sandboxed file system and a step limit, all examples built in (`go run ./playground/gen`)
 - [x] Static type checking: parameters, returns, struct fields, operators, conditions and loops, reporting only what is certain
+- [x] Modules: `import config` and `from config import page_size` from `.nrv` files in the same folder, with needs/fails/type checks across files and import-loop detection
 
 ## Next
 
 - [ ] Bytecode compiler and stack VM, with a benchmark against the tree-walker
 - [ ] Host the browser playground on Vercel and link it from the README (the playground itself is built, see `playground/`)
 - [ ] `nerve fmt`: one standard format for all Nerve code
-- [ ] Modules: `import config` from another `.nrv` file
 - [ ] VS Code extension with syntax highlighting
 - [ ] Structured concurrency: `race` and `parallel` blocks with a deterministic test scheduler
 - [ ] Docs site with a guide and every built-in
