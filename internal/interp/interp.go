@@ -1,4 +1,10 @@
-// Package interp runs Nerve programs by walking the syntax tree.
+// Package interp runs Nerve programs.
+//
+// There are two engines. The tree-walker (this file) runs the syntax tree
+// directly; it is simple, and it is the reference for what a program means.
+// The VM (vm.go) compiles to bytecode first and is faster. Both use the same
+// values, built-ins, operators and services, and the tests run every program
+// through both and compare.
 package interp
 
 import (
@@ -19,28 +25,58 @@ const MaxDepth = 10000
 
 // Env is one scope of variables. Functions get their own Env whose parent is
 // the scope they were defined in, so inner functions can see outer variables.
+//
+// The VM keeps function variables on its stack and only uses Env for the
+// top level of a file and for layers. Those have cells instead of vars, so
+// compiled code can hold on to a variable without looking up its name.
 type Env struct {
 	vars   map[string]Value
+	cells  map[string]*Cell // nil in the tree-walker
 	parent *Env
 }
+
+// Cell holds one variable. v is nil until the variable is set.
+type Cell struct{ v Value }
 
 func NewEnv(parent *Env) *Env { return &Env{vars: map[string]Value{}, parent: parent} }
 
 func (e *Env) Get(name string) (Value, bool) {
 	for s := e; s != nil; s = s.parent {
-		if v, ok := s.vars[name]; ok {
+		if v, ok := s.Own(name); ok {
 			return v, true
 		}
 	}
 	return nil, false
 }
 
-func (e *Env) Set(name string, v Value) { e.vars[name] = v }
+func (e *Env) Set(name string, v Value) {
+	if e.cells != nil {
+		e.cell(name).v = v
+		return
+	}
+	e.vars[name] = v
+}
 
 // Own looks a name up in this scope only, not in the scopes around it.
 func (e *Env) Own(name string) (Value, bool) {
+	if e.cells != nil {
+		if c := e.cells[name]; c != nil && c.v != nil {
+			return c.v, true
+		}
+		return nil, false
+	}
 	v, ok := e.vars[name]
 	return v, ok
+}
+
+// cell returns the cell for a name, making an unset one if needed.
+func (e *Env) cell(name string) *Cell {
+	c := e.cells[name]
+	if c == nil {
+		c = &Cell{}
+		e.cells[name] = c
+	}
+	return c
 }
 
 // providerFrame is one `provide` block: the layers it swapped in.
@@ -66,6 +102,9 @@ type Interp struct {
 	// Modules holds the parsed files this program may import, by name.
 	Modules map[string]*ast.Program
 	loaded  map[string]*Module
+
+	// vm is the bytecode machine, or nil when the tree-walker runs the program.
+	vm *machine
 
 	// MaxSteps stops a run after this many loop turns and calls (0 = no
 	// limit). The browser playground uses it so an endless loop can't hang the page.
@@ -95,20 +134,29 @@ func (in *Interp) ProvideSandbox() {
 	in.providers = &providerFrame{impls: impls, parent: in.providers}
 }
 
-// New makes an interpreter that prints to out.
-func New(out io.Writer) *Interp {
+// New makes an interpreter that walks the syntax tree and prints to out.
+func New(out io.Writer) *Interp { return newInterp(out, nil) }
+
+// NewVM makes an interpreter that compiles to bytecode first. It does the
+// same as New, faster.
+func NewVM(out io.Writer) *Interp { return newInterp(out, &machine{}) }
+
+func newInterp(out io.Writer, vm *machine) *Interp {
 	if out == nil {
 		out = os.Stdout
 	}
-	in := &Interp{Out: out, userServices: map[string]*ast.Service{}, userLayers: map[string]*layerDecl{}, loaded: map[string]*Module{}}
-	in.Globals = baseEnv()
+	in := &Interp{Out: out, userServices: map[string]*ast.Service{}, userLayers: map[string]*layerDecl{}, loaded: map[string]*Module{}, vm: vm}
+	in.Globals = in.baseEnv()
 	return in
 }
 
 // baseEnv is a fresh top-level scope holding the built-in functions,
 // services and layers. Every file (the program and each module) gets one.
-func baseEnv() *Env {
+func (in *Interp) baseEnv() *Env {
 	env := NewEnv(nil)
+	if in.vm != nil {
+		env = &Env{cells: map[string]*Cell{}}
+	}
 	for name, b := range builtins() {
 		env.Set(name, b)
 	}
@@ -128,6 +176,15 @@ type Module struct {
 	done bool
 }
 
+// member is a name brought in with `from module import name`.
+func (m *Module) member(name string, at token.Pos) (Value, error) {
+	v, ok := m.Env.Own(name)
+	if !ok {
+		return nil, rtErr(at, "%s has no '%s' to import", m.Name, name)
+	}
+	return v, nil
+}
+
 func (in *Interp) loadModule(name string, at token.Pos) (*Module, error) {
 	if m, ok := in.loaded[name]; ok {
 		if !m.done {
@@ -139,13 +196,13 @@ func (in *Interp) loadModule(name string, at token.Pos) (*Module, error) {
 	if !ok {
 		return nil, rtErr(at, "can't import %s here; imports work in files run with `nerve run` or `nerve test`", name)
 	}
-	m := &Module{Name: name, Env: baseEnv()}
+	m := &Module{Name: name, Env: in.baseEnv()}
 	in.loaded[name] = m
-	c, v, err := in.execBlock(prog.Stmts, m.Env)
+	v, err := in.runTop(prog, m.Env)
 	if err != nil {
 		return nil, Unhandled(err)
 	}
-	if ev, ok := v.(*ErrorValue); ok && c == ctrlReturn {
+	if ev, ok := v.(*ErrorValue); ok {
 		return nil, diag.New("unhandled error", ev.At, "in module %s: %s", name, ev.String())
 	}
 	m.done = true
@@ -208,19 +265,35 @@ func Unhandled(err error) error {
 
 // Run executes a whole program at the top level.
 func (in *Interp) Run(prog *ast.Program) error {
-	c, v, err := in.execBlock(prog.Stmts, in.Globals)
+	v, err := in.runTop(prog, in.Globals)
 	if err != nil {
 		return Unhandled(err)
 	}
-	if ev, ok := v.(*ErrorValue); ok && c == ctrlReturn {
+	if ev, ok := v.(*ErrorValue); ok {
 		return diag.New("unhandled error", ev.At, "%s", ev.String())
 	}
 	return nil
 }
 
+// runTop runs a file's top-level code. The value is what a `return` or
+// `fail` outside any function gave, or nil.
+func (in *Interp) runTop(prog *ast.Program, env *Env) (Value, error) {
+	if in.vm != nil {
+		return in.vmRunTop(prog, env)
+	}
+	_, v, err := in.execBlock(prog.Stmts, env)
+	return v, err
+}
+
 // EvalTop evaluates one expression at the top level (used by the REPL).
 func (in *Interp) EvalTop(e ast.Expr) (Value, error) {
-	v, err := in.eval(e, in.Globals)
+	var v Value
+	var err error
+	if in.vm != nil {
+		v, err = in.vmEvalTop(e)
+	} else {
+		v, err = in.eval(e, in.Globals)
+	}
 	return v, Unhandled(err)
 }
 
@@ -369,9 +442,9 @@ func (in *Interp) exec(s ast.Stmt, env *Env) (ctrl, Value, error) {
 			return ctrlNone, nil, nil
 		}
 		for i, name := range s.Names {
-			v, ok := m.Env.Own(name)
-			if !ok {
-				return ctrlNone, nil, rtErr(s.NameAt[i], "%s has no '%s' to import", s.Module, name)
+			v, err := m.member(name, s.NameAt[i])
+			if err != nil {
+				return ctrlNone, nil, err
 			}
 			env.Set(name, v)
 		}
@@ -486,9 +559,18 @@ func (in *Interp) cond(e ast.Expr, env *Env, what string) (bool, error) {
 	}
 	b, ok := v.(bool)
 	if !ok {
-		return false, rtErr(e.Pos(), "the %s condition must be true or false, but it is %s %s", what, TypeName(v), Repr(v))
+		return false, notCond(v, what, e.Pos())
 	}
 	return b, nil
+}
+
+func notCond(v Value, what string, at token.Pos) error {
+	return rtErr(at, "the %s condition must be true or false, but it is %s %s", what, TypeName(v), Repr(v))
+}
+
+// notLogical is the error for `and` and `or` on something that isn't a bool.
+func notLogical(v Value, op token.Kind, side string, at token.Pos) error {
+	return rtErr(at, "'%s' needs true or false on the %s, but got %s %s", op, side, TypeName(v), Repr(v))
 }
 
 // AssertError is a failed assert. The test runner shows it as a test failure.
@@ -637,10 +719,11 @@ func setIndex(obj, idx, v Value, at token.Pos) error {
 		o.Items[i] = v
 		return nil
 	case *Map:
-		if !hashable(normKey(idx)) {
-			return rtErr(at, "a %s can't be a map key (use int, float, str, bool or nil)", TypeName(idx))
+		k, err := mapKey(idx, at)
+		if err != nil {
+			return err
 		}
-		o.Set(normKey(idx), v)
+		o.Set(k, v)
 		return nil
 	}
 	return rtErr(at, "can't set items of a %s", TypeName(obj))
@@ -704,9 +787,8 @@ func (in *Interp) eval(e ast.Expr, env *Env) (Value, error) {
 			if err != nil {
 				return nil, err
 			}
-			k = normKey(k)
-			if !hashable(k) {
-				return nil, rtErr(en.Key.Pos(), "a %s can't be a map key (use int, float, str, bool or nil)", TypeName(k))
+			if k, err = mapKey(k, en.Key.Pos()); err != nil {
+				return nil, err
 			}
 			v, err := in.eval(en.Value, env)
 			if err != nil {
@@ -720,28 +802,10 @@ func (in *Interp) eval(e ast.Expr, env *Env) (Value, error) {
 		if err != nil {
 			return nil, err
 		}
-		if err := checkNotError(x, e.X.Pos()); err != nil {
-			return nil, err
+		if e.Op == token.Not {
+			return not(x, e.At, e.X.Pos())
 		}
-		switch e.Op {
-		case token.Minus:
-			switch n := x.(type) {
-			case int64:
-				if n == math.MinInt64 {
-					return nil, rtErr(e.At, "integer overflow")
-				}
-				return -n, nil
-			case float64:
-				return -n, nil
-			}
-			return nil, rtErr(e.At, "can't negate a %s", TypeName(x))
-		case token.Not:
-			b, ok := x.(bool)
-			if !ok {
-				return nil, rtErr(e.At, "'not' needs true or false, but got %s %s", TypeName(x), Repr(x))
-			}
-			return !b, nil
-		}
+		return negate(x, e.At, e.X.Pos())
 	case *ast.Binary:
 		l, err := in.eval(e.L, env)
 		if err != nil {
@@ -759,7 +823,7 @@ func (in *Interp) eval(e ast.Expr, env *Env) (Value, error) {
 		}
 		lb, ok := l.(bool)
 		if !ok {
-			return nil, rtErr(e.L.Pos(), "'%s' needs true or false on the left, but got %s %s", e.Op, TypeName(l), Repr(l))
+			return nil, notLogical(l, e.Op, "left", e.L.Pos())
 		}
 		if e.Op == token.And && !lb {
 			return false, nil
@@ -773,7 +837,7 @@ func (in *Interp) eval(e ast.Expr, env *Env) (Value, error) {
 		}
 		rb, ok := r.(bool)
 		if !ok {
-			return nil, rtErr(e.R.Pos(), "'%s' needs true or false on the right, but got %s %s", e.Op, TypeName(r), Repr(r))
+			return nil, notLogical(r, e.Op, "right", e.R.Pos())
 		}
 		return rb, nil
 	case *ast.Coalesce:
@@ -920,15 +984,21 @@ func (in *Interp) call(e *ast.Call, env *Env) (Value, error) {
 		kw[k.Name] = v
 		order = append(order, k.Name)
 	}
+	return in.callNamed(fn, args, kw, order, e.At)
+}
+
+// callNamed calls a struct or function with some arguments given by name.
+// order lists the names as written.
+func (in *Interp) callNamed(fn Value, args []Value, kw map[string]Value, order []string, at token.Pos) (Value, error) {
 	switch f := fn.(type) {
 	case *StructType:
-		return in.construct(f, args, kw, order, e.At)
+		return in.construct(f, args, kw, order, at)
 	case *Function:
 		// Put named arguments in their parameter's place.
 		full := make([]Value, len(f.Def.Params))
 		set := make([]bool, len(full))
 		if len(args) > len(full) {
-			return nil, rtErr(e.At, "%s() takes %d argument%s but got %d", f.Def.Name, len(full), plural(len(full)), len(args)+len(order))
+			return nil, rtErr(at, "%s() takes %d argument%s but got %d", f.Def.Name, len(full), plural(len(full)), len(args)+len(order))
 		}
 		for i, a := range args {
 			full[i], set[i] = a, true
@@ -941,21 +1011,21 @@ func (in *Interp) call(e *ast.Call, env *Env) (Value, error) {
 				}
 			}
 			if idx < 0 {
-				return nil, rtErr(e.At, "%s() has no parameter '%s'", f.Def.Name, name)
+				return nil, rtErr(at, "%s() has no parameter '%s'", f.Def.Name, name)
 			}
 			if set[idx] {
-				return nil, rtErr(e.At, "%s() got '%s' twice", f.Def.Name, name)
+				return nil, rtErr(at, "%s() got '%s' twice", f.Def.Name, name)
 			}
 			full[idx], set[idx] = kw[name], true
 		}
 		for i, ok := range set {
 			if !ok {
-				return nil, rtErr(e.At, "%s() is missing '%s'", f.Def.Name, f.Def.Params[i].Name)
+				return nil, rtErr(at, "%s() is missing '%s'", f.Def.Name, f.Def.Params[i].Name)
 			}
 		}
-		return in.callFunction(f, full, e.At)
+		return in.callFunction(f, full, at)
 	}
-	return nil, rtErr(e.At, "named arguments like %s=... only work for structs and functions you define", order[0])
+	return nil, rtErr(at, "named arguments like %s=... only work for structs and functions you define", order[0])
 }
 
 // CallValue calls any callable Nerve value.
@@ -968,7 +1038,7 @@ func (in *Interp) CallValue(fn Value, args []Value, at token.Pos) (Value, error)
 	case *BoundMethod:
 		return f.Fn(in, at, args)
 	case *LayerRef:
-		return &LayerCall{Name: f.Name, Args: args}, nil
+		return &LayerCall{Name: f.Name, Args: append([]Value(nil), args...)}, nil
 	case *StructType:
 		return in.construct(f, args, nil, nil, at)
 	}
@@ -979,21 +1049,15 @@ func (in *Interp) CallValue(fn Value, args []Value, at token.Pos) (Value, error)
 }
 
 func (in *Interp) callFunction(f *Function, args []Value, at token.Pos) (Value, error) {
-	d := f.Def
-	if len(args) != len(d.Params) {
-		return nil, rtErr(at, "%s() takes %d argument%s but got %d", d.Name, len(d.Params), plural(len(d.Params)), len(args))
-	}
-	if err := in.step(at); err != nil {
+	if err := in.checkCall(f, args, at); err != nil {
 		return nil, err
 	}
-	if in.depth >= MaxDepth {
-		return nil, rtErr(at, "too much recursion (more than %d calls deep) in %s()", MaxDepth, d.Name)
+	if f.code != nil {
+		return in.vmCall(f, args)
 	}
+	d := f.Def
 	local := NewEnv(f.Env)
 	for i, p := range d.Params {
-		if err := checkType(p.Type, args[i]); err != nil {
-			return nil, rtErr(at, "%s() expects %s to be %s, but got %s %s", d.Name, p.Name, p.Type, TypeName(args[i]), Repr(args[i]))
-		}
 		local.Set(p.Name, args[i])
 	}
 	in.depth++
@@ -1008,12 +1072,46 @@ func (in *Interp) callFunction(f *Function, args []Value, at token.Pos) (Value, 
 	if v == nil {
 		v = Nil{}
 	}
-	if _, isErr := v.(*ErrorValue); !isErr && d.Ret != nil {
-		if err := checkType(d.Ret, v); err != nil {
-			return nil, rtErr(d.At, "%s() should return %s, but returned %s %s", d.Name, d.Ret, TypeName(v), Repr(v))
-		}
+	if err := checkReturn(d, v); err != nil {
+		return nil, err
 	}
 	return v, nil
+}
+
+// checkCall makes sure a function can be called with these arguments now.
+func (in *Interp) checkCall(f *Function, args []Value, at token.Pos) error {
+	d := f.Def
+	if len(args) != len(d.Params) {
+		return rtErr(at, "%s() takes %d argument%s but got %d", d.Name, len(d.Params), plural(len(d.Params)), len(args))
+	}
+	if err := in.step(at); err != nil {
+		return err
+	}
+	if in.depth >= MaxDepth {
+		return rtErr(at, "too much recursion (more than %d calls deep) in %s()", MaxDepth, d.Name)
+	}
+	for i := range d.Params {
+		if f.code != nil && hasType(f.code.ParamTypes[i], args[i]) {
+			continue
+		}
+		p := &d.Params[i]
+		if err := checkType(p.Type, args[i]); err != nil {
+			return rtErr(at, "%s() expects %s to be %s, but got %s %s", d.Name, p.Name, p.Type, TypeName(args[i]), Repr(args[i]))
+		}
+	}
+	return nil
+}
+
+// checkReturn checks a returned value against the written return type.
+// Errors are always fine; the checker makes sure `fails` lists them.
+func checkReturn(d *ast.Def, v Value) error {
+	if _, isErr := v.(*ErrorValue); isErr || d.Ret == nil {
+		return nil
+	}
+	if err := checkType(d.Ret, v); err != nil {
+		return rtErr(d.At, "%s() should return %s, but returned %s %s", d.Name, d.Ret, TypeName(v), Repr(v))
+	}
+	return nil
 }
 
 // checkType checks a value against a written type. Types it doesn't know
@@ -1055,6 +1153,42 @@ func checkType(t *ast.TypeRef, v Value) error {
 }
 
 // ---------- operators ----------
+
+// negate runs -x. xAt is where x is, for when it's an unhandled error.
+func negate(x Value, at, xAt token.Pos) (Value, error) {
+	switch n := x.(type) {
+	case int64:
+		if n == math.MinInt64 {
+			return nil, rtErr(at, "integer overflow")
+		}
+		return -n, nil
+	case float64:
+		return -n, nil
+	}
+	if err := checkNotError(x, xAt); err != nil {
+		return nil, err
+	}
+	return nil, rtErr(at, "can't negate a %s", TypeName(x))
+}
+
+func not(x Value, at, xAt token.Pos) (Value, error) {
+	if b, ok := x.(bool); ok {
+		return !b, nil
+	}
+	if err := checkNotError(x, xAt); err != nil {
+		return nil, err
+	}
+	return nil, rtErr(at, "'not' needs true or false, but got %s %s", TypeName(x), Repr(x))
+}
+
+// mapKey makes v ready to be a map key, or says why it can't be one.
+func mapKey(v Value, at token.Pos) (Value, error) {
+	k := normKey(v)
+	if !hashable(k) {
+		return nil, rtErr(at, "a %s can't be a map key (use int, float, str, bool or nil)", TypeName(v))
+	}
+	return k, nil
+}
 
 func (in *Interp) binary(op token.Kind, l, r Value, at token.Pos) (Value, error) {
 	if err := checkNotError(l, at); err != nil {

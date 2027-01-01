@@ -1,0 +1,20 @@
+# Lists: find primes by crossing out multiples.
+
+def primes(limit: int) -> list:
+    alive = []
+    for i in range(limit):
+        alive.push(true)
+    found = []
+    for n in range(2, limit):
+        if alive[n]:
+            found.push(n)
+            i = n * n
+            while i < limit:
+                alive[i] = false
+                i += n
+    return found
+
+print(len(primes(20000)))
+
+test "primes below 20":
+    assert primes(20) == [2, 3, 5, 7, 11, 13, 17, 19]

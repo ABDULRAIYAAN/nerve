@@ -5,6 +5,7 @@ import (
 	"strings"
 
 	"github.com/ABDULRAIYAAN/nerve/internal/ast"
+	"github.com/ABDULRAIYAAN/nerve/internal/bytecode"
 	"github.com/ABDULRAIYAAN/nerve/internal/services"
 	"github.com/ABDULRAIYAAN/nerve/internal/token"
 )
@@ -14,6 +15,23 @@ import (
 type layerDecl struct {
 	ast *ast.Layer
 	env *Env
+
+	code *bytecode.LayerDecl // for the VM: the body, compiled
+	unit *unit
+}
+
+// start runs the layer's body, which sets its variables and defines its
+// methods, and returns the scope they are in.
+func (d *layerDecl) start(in *Interp, args []Value) (*Env, error) {
+	if d.code != nil {
+		return in.vmStartLayer(d, args)
+	}
+	env := NewEnv(d.env)
+	for i, p := range d.ast.Params {
+		env.Set(p.Name, args[i])
+	}
+	_, _, err := in.execBlock(d.ast.Body, env)
+	return env, err
 }
 
 func (in *Interp) declareLayer(d *layerDecl) (Value, error) {
@@ -71,14 +89,13 @@ func (in *Interp) newUserLayer(d *layerDecl, args []Value, at token.Pos) (Servic
 	if !ok {
 		return nil, rtErr(decl.At, "layer %s is for %s, but no service %s is declared", decl.Name, decl.Service, decl.Service)
 	}
-	env := NewEnv(d.env)
 	for i, p := range decl.Params {
 		if err := checkType(p.Type, args[i]); err != nil {
 			return nil, rtErr(at, "%s expects %s to be %s, but got %s %s", decl.Name, p.Name, p.Type, TypeName(args[i]), Repr(args[i]))
 		}
-		env.Set(p.Name, args[i])
 	}
-	if _, _, err := in.execBlock(decl.Body, env); err != nil {
+	env, err := d.start(in, args)
+	if err != nil {
 		return nil, err
 	}
 	for _, m := range svc.Methods {

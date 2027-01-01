@@ -1,25 +1,17 @@
 package interp
 
 import (
-	"bytes"
 	"strings"
 	"testing"
 
 	"github.com/ABDULRAIYAAN/nerve/internal/check"
-	"github.com/ABDULRAIYAAN/nerve/internal/parser"
 )
 
+// runSrc runs a program on both engines, which must agree.
 func runSrc(t *testing.T, src string) (string, error) {
 	t.Helper()
-	prog, err := parser.Parse(src)
-	if err != nil {
-		t.Fatalf("parse: %v", err)
-	}
-	var out bytes.Buffer
-	in := New(&out)
-	in.ProvideReal()
-	err = in.Run(prog)
-	return out.String(), err
+	o := job{prog: mustParse(t, src)}.both(t)
+	return o.out, o.err
 }
 
 func TestPrograms(t *testing.T) {
@@ -106,19 +98,7 @@ func TestUnhandledErrorAtTop(t *testing.T) {
 	}
 }
 
-func runTests(t *testing.T, src string) []TestResult {
-	t.Helper()
-	prog, err := parser.Parse(src)
-	if err != nil {
-		t.Fatalf("parse: %v", err)
-	}
-	in := New(&bytes.Buffer{})
-	res, err := in.RunTests(prog, "")
-	if err != nil {
-		t.Fatal(err)
-	}
-	return res
-}
+func runTests(t *testing.T, src string) []TestResult { return propResults(t, src, 0) }
 
 func TestServicesAndLayers(t *testing.T) {
 	src := `

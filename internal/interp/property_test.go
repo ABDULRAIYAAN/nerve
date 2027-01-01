@@ -1,26 +1,18 @@
 package interp
 
 import (
-	"bytes"
 	"strings"
 	"testing"
-
-	"github.com/ABDULRAIYAAN/nerve/internal/parser"
 )
 
+// propResults runs a program's tests on both engines, which must agree.
 func propResults(t *testing.T, src string, seed int64) []TestResult {
 	t.Helper()
-	prog, err := parser.Parse(src)
-	if err != nil {
-		t.Fatalf("parse: %v", err)
+	o := job{prog: mustParse(t, src), tests: true, seed: seed}.both(t)
+	if o.err != nil {
+		t.Fatal(o.err)
 	}
-	in := New(&bytes.Buffer{})
-	in.Seed = seed
-	res, err := in.RunTests(prog, "")
-	if err != nil {
-		t.Fatal(err)
-	}
-	return res
+	return o.results
 }
 
 func TestPropertyPasses(t *testing.T) {

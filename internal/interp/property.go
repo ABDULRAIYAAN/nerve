@@ -291,14 +291,10 @@ func describeInputs(t *ast.Test, vals []Value) string {
 
 // runOnce runs a test body with the given inputs, starting from no services.
 func (in *Interp) runOnce(t *ast.Test, vals []Value) error {
-	env := NewEnv(in.Globals)
-	for i, b := range t.Binders {
-		env.Set(b.Name, vals[i])
-	}
 	in.providers = nil
 	in.depth = 0
-	c, v, err := in.execBlock(t.Body, env)
-	if err == nil && c == ctrlReturn {
+	v, err := in.runTestBody(t, vals)
+	if err == nil {
 		if ev, ok := v.(*ErrorValue); ok {
 			err = diag.New("test failed", ev.At, "failed with %s", ev.String())
 		}
@@ -309,10 +305,34 @@ func (in *Interp) runOnce(t *ast.Test, vals []Value) error {
 	return Unhandled(err)
 }
 
+// runTestBody runs the code of a test. The value is what a `return` or
+// `fail` in the test gave, or nil.
+func (in *Interp) runTestBody(t *ast.Test, vals []Value) (Value, error) {
+	if in.vm != nil {
+		v, _, err := in.vmRun(in.vm.tests, in.vm.tests.prog.Tests[t].Body, vals)
+		return v, err
+	}
+	env := NewEnv(in.Globals)
+	for i, b := range t.Binders {
+		env.Set(b.Name, vals[i])
+	}
+	_, v, err := in.execBlock(t.Body, env)
+	return v, err
+}
+
+// evalGen works out the generator of a property test's binder i.
+func (in *Interp) evalGen(t *ast.Test, i int) (Value, error) {
+	if in.vm != nil {
+		v, _, err := in.vmRun(in.vm.tests, in.vm.tests.prog.Tests[t].Gens[i], nil)
+		return v, err
+	}
+	return in.eval(t.Binders[i].Gen, NewEnv(in.Globals))
+}
+
 func (in *Interp) runProperty(t *ast.Test) error {
 	gens := make([]*Gen, len(t.Binders))
 	for i, b := range t.Binders {
-		v, err := in.eval(b.Gen, NewEnv(in.Globals))
+		v, err := in.evalGen(t, i)
 		if err != nil {
 			return err
 		}

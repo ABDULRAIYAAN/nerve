@@ -1,0 +1,22 @@
+# Maps and text: count words, then build a report.
+
+TEXT = "the cat sat on the mat and the dog sat on the cat while the bird sang"
+
+def count_words(text: str, times: int) -> map:
+    counts = {}
+    for i in range(times):
+        for word in text.split(" "):
+            counts[word] = counts.get(word, 0) + 1
+    return counts
+
+def report(counts: map) -> str:
+    lines = []
+    for word in counts:
+        lines.push("{word}: {counts[word]}")
+    lines.sort()
+    return lines.join(", ")
+
+print(report(count_words(TEXT, 1000)))
+
+test "words are counted":
+    assert report(count_words("a b a", 2)) == "a: 4, b: 2"

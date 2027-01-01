@@ -1,0 +1,33 @@
+# Structs and match.
+
+struct Circle:
+    r: int
+
+struct Rect:
+    w: int
+    h: int = 2
+
+def area(shape) -> int:
+    match shape:
+        case Circle(r=0) | Rect(w=0):
+            return 0
+        case Circle(r):
+            return 3 * r * r
+        case Rect(w, h) if w == h:
+            return w * w
+        case Rect(w, h):
+            return w * h
+    return -1
+
+def total(rounds: int) -> int:
+    sum = 0
+    for i in range(rounds):
+        sum += area(Circle(i % 10)) + area(Rect(i % 7)) + area(Rect(3, 3))
+    return sum
+
+print(total(5000))
+
+test "areas":
+    assert area(Circle(2)) == 12
+    assert area(Rect(5)) == 10
+    assert area(Rect(0, 9)) == 0

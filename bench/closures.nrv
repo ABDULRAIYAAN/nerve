@@ -1,0 +1,24 @@
+# Lambdas, map and filter, and variables shared with inner functions.
+
+def adder(n: int):
+    return lambda x: x + n
+
+def counter():
+    count = [0]
+    def next() -> int:
+        count[0] += 1
+        return count[0]
+    return next
+
+def work(rounds: int) -> int:
+    next = counter()
+    total = 0
+    for i in range(rounds):
+        xs = range(10).map(adder(i)).filter(lambda x: x % 3 != 0)
+        total += sum(xs) + next()
+    return total
+
+print(work(1000))
+
+test "small case":
+    assert work(1) == 27 + 1

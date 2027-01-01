@@ -174,28 +174,9 @@ func sliceBounds(name string, at token.Pos, args []Value, n int) (int, int, erro
 func listMethod(l *List, name string) methodFn {
 	switch name {
 	case "push":
-		return func(in *Interp, at token.Pos, args []Value) (Value, error) {
-			if err := want(name, at, args, 1); err != nil {
-				return nil, err
-			}
-			if err := checkNotError(args[0], at); err != nil {
-				return nil, err
-			}
-			l.Items = append(l.Items, args[0])
-			return Nil{}, nil
-		}
+		return func(in *Interp, at token.Pos, args []Value) (Value, error) { return l.push(at, args) }
 	case "pop":
-		return func(in *Interp, at token.Pos, args []Value) (Value, error) {
-			if err := want(name, at, args, 0); err != nil {
-				return nil, err
-			}
-			if len(l.Items) == 0 {
-				return nil, rtErr(at, "pop() from an empty list")
-			}
-			v := l.Items[len(l.Items)-1]
-			l.Items = l.Items[:len(l.Items)-1]
-			return v, nil
-		}
+		return func(in *Interp, at token.Pos, args []Value) (Value, error) { return l.pop(at, args) }
 	case "insert":
 		return func(in *Interp, at token.Pos, args []Value) (Value, error) {
 			if err := want(name, at, args, 2); err != nil {
@@ -224,17 +205,7 @@ func listMethod(l *List, name string) methodFn {
 			return v, nil
 		}
 	case "contains":
-		return func(in *Interp, at token.Pos, args []Value) (Value, error) {
-			if err := want(name, at, args, 1); err != nil {
-				return nil, err
-			}
-			for _, it := range l.Items {
-				if Equal(it, args[0]) {
-					return true, nil
-				}
-			}
-			return false, nil
-		}
+		return func(in *Interp, at token.Pos, args []Value) (Value, error) { return l.contains(at, args) }
 	case "index_of":
 		return func(in *Interp, at token.Pos, args []Value) (Value, error) {
 			if err := want(name, at, args, 1); err != nil {
@@ -333,26 +304,9 @@ func listMethod(l *List, name string) methodFn {
 func mapMethod(m *Map, name string) methodFn {
 	switch name {
 	case "get":
-		return func(in *Interp, at token.Pos, args []Value) (Value, error) {
-			if len(args) < 1 || len(args) > 2 {
-				return nil, rtErr(at, "get() takes a key and an optional default")
-			}
-			if v, ok := m.Get(normKey(args[0])); ok {
-				return v, nil
-			}
-			if len(args) == 2 {
-				return args[1], nil
-			}
-			return Nil{}, nil
-		}
+		return func(in *Interp, at token.Pos, args []Value) (Value, error) { return m.get(at, args) }
 	case "contains":
-		return func(in *Interp, at token.Pos, args []Value) (Value, error) {
-			if err := want(name, at, args, 1); err != nil {
-				return nil, err
-			}
-			_, ok := m.Get(normKey(args[0]))
-			return ok, nil
-		}
+		return func(in *Interp, at token.Pos, args []Value) (Value, error) { return m.contains(at, args) }
 	case "remove":
 		return func(in *Interp, at token.Pos, args []Value) (Value, error) {
 			if err := want(name, at, args, 1); err != nil {
@@ -392,4 +346,63 @@ func mapMethod(m *Map, name string) methodFn {
 		}
 	}
 	return nil
+}
+
+// The methods below are the ones programs call most. They are plain Go
+// methods so the VM can call them directly (see fastMethods in vm.go).
+
+func (l *List) push(at token.Pos, args []Value) (Value, error) {
+	if err := want("push", at, args, 1); err != nil {
+		return nil, err
+	}
+	if err := checkNotError(args[0], at); err != nil {
+		return nil, err
+	}
+	l.Items = append(l.Items, args[0])
+	return Nil{}, nil
+}
+
+func (l *List) pop(at token.Pos, args []Value) (Value, error) {
+	if err := want("pop", at, args, 0); err != nil {
+		return nil, err
+	}
+	if len(l.Items) == 0 {
+		return nil, rtErr(at, "pop() from an empty list")
+	}
+	v := l.Items[len(l.Items)-1]
+	l.Items = l.Items[:len(l.Items)-1]
+	return v, nil
+}
+
+func (l *List) contains(at token.Pos, args []Value) (Value, error) {
+	if err := want("contains", at, args, 1); err != nil {
+		return nil, err
+	}
+	for _, it := range l.Items {
+		if Equal(it, args[0]) {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
+func (m *Map) get(at token.Pos, args []Value) (Value, error) {
+	if len(args) < 1 || len(args) > 2 {
+		return nil, rtErr(at, "get() takes a key and an optional default")
+	}
+	if v, ok := m.Get(normKey(args[0])); ok {
+		return v, nil
+	}
+	if len(args) == 2 {
+		return args[1], nil
+	}
+	return Nil{}, nil
+}
+
+func (m *Map) contains(at token.Pos, args []Value) (Value, error) {
+	if err := want("contains", at, args, 1); err != nil {
+		return nil, err
+	}
+	_, ok := m.Get(normKey(args[0]))
+	return ok, nil
 }

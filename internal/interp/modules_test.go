@@ -1,33 +1,20 @@
 package interp
 
 import (
-	"bytes"
 	"testing"
 
 	"github.com/ABDULRAIYAAN/nerve/internal/ast"
-	"github.com/ABDULRAIYAAN/nerve/internal/parser"
 )
 
-// runModules runs main with the other files importable by name.
+// runModules runs main on both engines, with the other files importable by name.
 func runModules(t *testing.T, main string, files map[string]string) (string, error) {
 	t.Helper()
-	parse := func(src string) *ast.Program {
-		prog, err := parser.Parse(src)
-		if err != nil {
-			t.Fatalf("parse: %v\n%s", err, src)
-		}
-		return prog
-	}
 	mods := map[string]*ast.Program{}
 	for name, src := range files {
-		mods[name] = parse(src)
+		mods[name] = mustParse(t, src)
 	}
-	var out bytes.Buffer
-	in := New(&out)
-	in.Modules = mods
-	in.ProvideReal()
-	err := in.Run(parse(main))
-	return out.String(), err
+	o := job{prog: mustParse(t, main), mods: mods}.both(t)
+	return o.out, o.err
 }
 
 // Code in a module always sees its own file's names, also when another file

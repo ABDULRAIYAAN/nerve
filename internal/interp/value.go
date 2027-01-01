@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/ABDULRAIYAAN/nerve/internal/ast"
+	"github.com/ABDULRAIYAAN/nerve/internal/bytecode"
 	"github.com/ABDULRAIYAAN/nerve/internal/token"
 )
 
@@ -75,6 +76,12 @@ func (m *Map) Values() []Value { return append([]Value(nil), m.vals...) }
 type Function struct {
 	Def *ast.Def
 	Env *Env
+
+	// For the VM: the compiled code, the file it belongs to, and the
+	// variables of the functions around it that it uses.
+	code *bytecode.Fn
+	unit *unit
+	free []*Cell
 }
 
 // Builtin is a function written in Go.

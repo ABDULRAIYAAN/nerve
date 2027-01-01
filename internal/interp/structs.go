@@ -4,6 +4,7 @@ import (
 	"strings"
 
 	"github.com/ABDULRAIYAAN/nerve/internal/ast"
+	"github.com/ABDULRAIYAAN/nerve/internal/bytecode"
 	"github.com/ABDULRAIYAAN/nerve/internal/token"
 )
 
@@ -11,6 +12,18 @@ import (
 type StructType struct {
 	Decl *ast.Struct
 	Env  *Env // the file's top-level scope, where field defaults are worked out
+
+	code *bytecode.StructDecl // for the VM: the defaults, compiled
+	unit *unit
+}
+
+// defaultValue works out the default of field i.
+func (t *StructType) defaultValue(in *Interp, i int) (Value, error) {
+	if t.code != nil {
+		v, _, err := in.vmRun(t.unit, t.code.Defaults[i], nil)
+		return v, err
+	}
+	return in.eval(t.Decl.Fields[i].Default, t.Env)
 }
 
 // StructVal is one value of a struct. Like lists, structs are shared by
@@ -65,7 +78,7 @@ func (in *Interp) construct(t *StructType, args []Value, kw map[string]Value, kw
 			}
 			// Defaults are worked out fresh for every value, so a default
 			// list is never shared between two structs.
-			v, err := in.eval(f.Default, t.Env)
+			v, err := t.defaultValue(in, i)
 			if err != nil {
 				return nil, err
 			}
@@ -155,20 +168,14 @@ func (in *Interp) matchPattern(p ast.Pattern, v Value, binds map[string]Value) (
 		}
 		return Equal(lit, v), nil
 	case *ast.PatName:
-		switch x := v.(type) {
-		case *ErrorValue:
-			return x.Name == p.Name, nil
-		case *StructVal:
-			return x.Type.Decl.Name == p.Name, nil
-		}
-		return false, nil
+		return hasName(v, p.Name), nil
 	case *ast.PatStruct:
 		sv, ok := v.(*StructVal)
 		if !ok || sv.Type.Decl.Name != p.Name {
 			return false, nil
 		}
-		if len(p.Pos_) > len(sv.Vals) {
-			return false, rtErr(p.At, "%s has %d field%s but the pattern lists %d", p.Name, len(sv.Vals), plural(len(sv.Vals)), len(p.Pos_))
+		if err := sv.fitsPattern(len(p.Pos_), p.At); err != nil {
+			return false, err
 		}
 		for i, sub := range p.Pos_ {
 			ok, err := in.matchPattern(sub, sv.Vals[i], binds)
@@ -200,4 +207,23 @@ func (in *Interp) matchPattern(p ast.Pattern, v Value, binds map[string]Value) (
 		return false, nil
 	}
 	return false, rtErr(p.Pos(), "unknown pattern")
+}
+
+// hasName reports whether v is an error or a struct with this name.
+func hasName(v Value, name string) bool {
+	switch x := v.(type) {
+	case *ErrorValue:
+		return x.Name == name
+	case *StructVal:
+		return x.Type.Decl.Name == name
+	}
+	return false
+}
+
+// fitsPattern checks that a pattern doesn't list more fields than s has.
+func (s *StructVal) fitsPattern(fields int, at token.Pos) error {
+	if fields > len(s.Vals) {
+		return rtErr(at, "%s has %d field%s but the pattern lists %d", s.Type.Decl.Name, len(s.Vals), plural(len(s.Vals)), fields)
+	}
+	return nil
 }

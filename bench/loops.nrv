@@ -1,0 +1,24 @@
+# Loops and arithmetic inside one function: how many steps does each start
+# number need to reach 1 by halving and 3n+1 (the Collatz rule)?
+
+def longest(limit: int) -> list:
+    best = 0
+    best_start = 0
+    for start in range(1, limit):
+        n = start
+        steps = 0
+        while n != 1:
+            if n % 2 == 0:
+                n = n / 2
+            else:
+                n = 3 * n + 1
+            steps += 1
+        if steps > best:
+            best = steps
+            best_start = start
+    return [best_start, best]
+
+print(longest(1000))
+
+test "27 takes 111 steps, the longest below 30":
+    assert longest(30) == [27, 111]

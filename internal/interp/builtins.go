@@ -142,40 +142,13 @@ func builtins() map[string]*Builtin {
 	})
 
 	def("range", func(in *Interp, at token.Pos, args []Value) (Value, error) {
-		var start, stop, step int64 = 0, 0, 1
-		ints := make([]int64, len(args))
-		for i, a := range args {
-			n, ok := a.(int64)
-			if !ok {
-				return nil, rtErr(at, "range() needs ints, got %s", TypeName(a))
-			}
-			ints[i] = n
-		}
-		switch len(ints) {
-		case 1:
-			stop = ints[0]
-		case 2:
-			start, stop = ints[0], ints[1]
-		case 3:
-			start, stop, step = ints[0], ints[1], ints[2]
-		default:
-			return nil, rtErr(at, "range() takes 1 to 3 arguments, got %d", len(args))
-		}
-		if step == 0 {
-			return nil, rtErr(at, "range() step can't be 0")
-		}
-		count := int64(0)
-		if step > 0 && stop > start {
-			count = (stop - start + step - 1) / step
-		} else if step < 0 && stop < start {
-			count = (start - stop - step - 1) / -step
-		}
-		if count > 50_000_000 {
-			return nil, rtErr(at, "range() would make %d items, which is too many", count)
+		start, step, count, err := rangeArgs(at, args)
+		if err != nil {
+			return nil, err
 		}
 		items := make([]Value, 0, count)
-		for i := start; (step > 0 && i < stop) || (step < 0 && i > stop); i += step {
-			items = append(items, i)
+		for i := int64(0); i < count; i++ {
+			items = append(items, start+i*step)
 		}
 		return &List{Items: items}, nil
 	})
@@ -271,4 +244,47 @@ func builtins() map[string]*Builtin {
 
 	genBuiltins(def)
 	return b
+}
+
+// rangeArgs reads the arguments of range() as a first number, a step and how
+// many numbers to make.
+func rangeArgs(at token.Pos, args []Value) (start, step, count int64, err error) {
+	var stop int64
+	step = 1
+	ints := make([]int64, len(args))
+	for i, a := range args {
+		n, ok := a.(int64)
+		if !ok {
+			return 0, 0, 0, rtErr(at, "range() needs ints, got %s", TypeName(a))
+		}
+		ints[i] = n
+	}
+	switch len(ints) {
+	case 1:
+		stop = ints[0]
+	case 2:
+		start, stop = ints[0], ints[1]
+	case 3:
+		start, stop, step = ints[0], ints[1], ints[2]
+	default:
+		return 0, 0, 0, rtErr(at, "range() takes 1 to 3 arguments, got %d", len(args))
+	}
+	if step == 0 {
+		return 0, 0, 0, rtErr(at, "range() step can't be 0")
+	}
+	// Count in unsigned numbers, so the gap between two far apart ints fits.
+	var gap, size uint64
+	if step > 0 && stop > start {
+		gap, size = uint64(stop)-uint64(start), uint64(step)
+	} else if step < 0 && stop < start {
+		gap, size = uint64(start)-uint64(stop), -uint64(step)
+	}
+	if gap == 0 {
+		return start, step, 0, nil
+	}
+	n := (gap-1)/size + 1
+	if n > 50_000_000 {
+		return 0, 0, 0, rtErr(at, "range() would make %d items, which is too many", n)
+	}
+	return start, step, int64(n), nil
 }
