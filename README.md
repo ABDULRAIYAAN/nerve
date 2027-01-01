@@ -27,6 +27,7 @@ In most languages any function can quietly read files, call the network or check
 - **Hermetic tests**: a test starts with no services at all. If it touches `Fs` without a `provide`, Nerve stops and tells you which layer to use.
 - **`fails`**: a function lists the errors it can fail with. Callers must handle them with `?` (pass it up), `??` (use a fallback) or `try` (look at the error).
 - **Property tests**: `test "name" for x in ints(0, 1000):` runs a test with many generated inputs and shrinks a failure to the smallest example.
+- **`race` and `parallel`**: run several things at once. Tests try many orders, and a failing order can be repeated with its seed.
 - **Type checking before it runs**: types you write (parameters, return types, struct fields) are checked along with what Nerve can see for itself, like literals. It only reports what it is sure of, so valid code is never rejected.
 - **Clear errors**: every problem points at the exact line and says how to fix it.
 
@@ -60,7 +61,7 @@ nerve                            # interactive prompt: type code, see results
 nerve run examples/hello.nrv     # check, then run a program
 nerve test examples              # run every test block in a folder
 nerve test examples -k clock     # only tests whose name contains "clock"
-nerve test examples --seed 42    # repeat a property test run exactly
+nerve test examples --seed 42    # repeat a run exactly: the same inputs, the same order of branches
 nerve check examples             # find mistakes without running anything
 nerve fmt examples               # rewrite files in the standard style (--check to only list them)
 nerve bytecode add.nrv           # show the instructions a program compiles to
@@ -288,6 +289,81 @@ FAIL  all rows fit on the pages
 
 Use several inputs at once with commas: `for rows in ints(0, 10000), per_page in ints(1, 100):`. Change how many inputs are tried with `--cases 500`.
 
+### Race and parallel
+
+Each line in a `parallel` or `race` block is a branch, and the branches run at the same time:
+
+```python
+service Web:
+    def get(site: str) -> str
+
+def front_page() -> list needs Web:
+    parallel:                          # wait for all branches
+        world = Web.get("world")
+        sport = Web.get("sport")
+    return [world, sport]
+
+def fastest() -> str needs Web:
+    race:                              # the first to finish wins, the others are cancelled
+        return Web.get("world")
+        return Web.get("mirror")
+
+def get_within(site: str, ms: int) -> str needs Web, Clock fails TooSlow:
+    race:
+        return Web.get(site)
+        do:                            # `do:` puts several steps in one branch
+            Clock.sleep(ms)
+            fail TooSlow("{site} took more than {ms} ms")
+```
+
+- A block never leaves anything running behind it. When a branch leaves the block with `return`, `fail` or `?`, the others are cancelled.
+- Branches share the variables of the function they are in. Two branches of a `parallel` can't change the same variable, or read one that another branch changes: that is a check error, because the result would depend on which is faster. `total += ...` in several branches is fine.
+- `needs` and `fails` work as usual: a function must list what its branches touch and the errors they pass up.
+- Branches take turns. One runs at a time, and it keeps going until it calls a service, so nothing can get in between two lines that don't call one. Time spent in `Clock.sleep` overlaps. Heavy calculations don't get faster, because they still share one processor core.
+
+In tests, a `FixedClock` only moves when every branch is asleep, so a test of a 90 ms wait takes no time and always gives the same answer:
+
+```python
+layer SlowWeb(delays: map) for Web needs Clock:
+    def get(site) -> str:
+        Clock.sleep(delays[site])
+        return "news from {site}"
+
+test "takes as long as the slowest site":
+    provide FixedClock(0), SlowWeb({"world": 90, "sport": 60}):
+        front_page()
+        assert Clock.now() == 90
+```
+
+Bugs in code like this tend to show up once in a hundred runs. So Nerve runs a test with branches 100 times, mixing the turns differently each time. Here two visitors arrive at once:
+
+```python
+def add_visit() needs Fs:
+    count = parse_int(Fs.read_text("visits.txt") ?? "0") ?? 0
+    Fs.write_text("visits.txt", "{count + 1}") ?? nil
+
+test "two visitors at once":
+    provide MemFs:
+        parallel:
+            add_visit()
+            add_visit()
+        assert (Fs.read_text("visits.txt") ?? "") == "2"
+```
+
+```
+FAIL  two visitors at once
+      failed in order 1 of 100
+      replay: nerve test visits.nrv -k "two visitors at once" --seed 7
+      what happened, in order:
+        the branch on line 8 calls Fs.read_text (line 2)
+        the branch on line 9 calls Fs.read_text (line 2)
+        the branch on line 8 calls Fs.write_text (line 3)
+        the branch on line 9 calls Fs.write_text (line 3)
+      assertion failed: "1" == "2" is false
+```
+
+Both read the old number before either wrote the new one, so one visit is lost. The order depends only on the seed, so the same seed fails the same way every time. Tests that wait for the real clock or use the real disk run once. See `examples/concurrency.nrv`.
+
 ## Speed
 
 Nerve has two engines. The tree-walker follows the syntax tree directly and is the reference for what a program means. The VM first compiles the program to instructions for a stack machine, which saves looking up every name again and again. Here is `add.nrv` and what `nerve bytecode add.nrv` prints for it (source line, instruction number, instruction):
@@ -357,6 +433,7 @@ Nerve is written in Go with no dependencies.
 | Compiler | `internal/bytecode` | Turns the tree into stack-machine instructions; finds out where each variable lives |
 | VM | `internal/interp/vm.go` | Runs the instructions, with one stack for all values and one frame per call |
 | Tree-walker | `internal/interp/interp.go` | Runs the tree directly; the reference the VM is compared with |
+| Scheduler | `internal/interp/branches.go` | Runs the branches of `race` and `parallel`, for both engines: decides whose turn it is, and when time moves |
 | Services | `internal/interp/layers.go` | The built-in layers, looked up in a stack of `provide` frames |
 | Property tests | `internal/interp/property.go` | Generators, the run loop and shrinking |
 | Formatter | `internal/format` | Rewrites code in one style, keeping comments; refuses any change to the tokens |

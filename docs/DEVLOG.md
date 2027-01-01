@@ -53,3 +53,19 @@ My first VM was only 1.7x to 3.5x faster, and plain loops were the disappointing
 Comparing two engines also made me look hard at the first one, and I found four old bugs. `xs[next()] += 1` called `next()` twice. Struct defaults and layers from an imported file looked names up in the main program instead of their own file. `range()` with two very far apart numbers crashed Nerve itself. And an error inside an imported file was shown with the main file's name. All four are fixed.
 
 One more thing from trying the playground build in Node: endless recursion used to crash the page there, because every Nerve call was also a call in the browser's small stack. In the VM a call is just another frame in a list, so it now stops with a normal error. Calls that go through Go code, like a function given to `map()`, still use the browser's stack, so the playground stops those at 500 deep. A struct whose default value makes another one of itself crashed Nerve everywhere; that is now an error too.
+
+## 2027-01-02
+
+`race` and `parallel`. Each line in the block is a branch. `parallel` waits for all of them, `race` for the first, and when a branch leaves the block with `return`, `fail` or `?` the others are cancelled. I added `do:` for branches that need more than one line, because a time limit is "sleep, then fail" and that is two lines.
+
+The main decision was when a branch can be interrupted. I settled on: only at a service call. Nerve already makes everything that touches the outside world a service, so that is exactly where waiting happens, and between two service calls a branch can't be disturbed. It also means the scheduler is small. Every branch is a goroutine, but there is one turn that gets handed around, so only one of them ever touches the interpreter. The downside is honest and in the README: waiting overlaps, calculations don't get faster.
+
+Because one function decides who goes next, tests can control it. A test with branches runs 100 times, first in the written order and then with the turns picked by the seed. When one fails, Nerve prints the last service calls in the order they happened. My test case is the classic one, two visitors who both read the counter before either writes it, and the printout makes the bug obvious. As a property test with a withdrawal from an account of 100, it shrinks to 51 for all ten seeds I tried, which is the smallest amount that can be taken twice.
+
+Time was fun. On a `FixedClock`, a sleeping branch waits until every branch is asleep, and then the clock jumps to the first one that wakes. So a 90 ms and a 60 ms wait together take 90 ms on the test clock and nothing in real life. 100 orders of such a test take about 6 ms.
+
+Running a test 100 times caused a problem I hadn't thought of: a test that pushes to a top-level list would find the leftovers of its last run. Now the contents of top-level lists, maps and structs are put back before every run. That also keeps separate tests from affecting each other, which they could before.
+
+Branches share the variables of their function, so `a = load("a")` in a branch just works after the block. The checker makes sure two branches of a `parallel` don't change the same variable, and that one doesn't read what another changes. In the VM those variables needed the same cells that inner functions use, plus one new instruction to write to them.
+
+The random program test now writes branches too, and both engines agree on all 4,000, including the order of the service calls. I also broke the scheduler on purpose in twelve places. The tests caught ten. The other two were a count of live branches that never went down and maps that weren't put back, and both have tests now. Everything passes with Go's race detector.

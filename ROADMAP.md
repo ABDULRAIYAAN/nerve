@@ -25,10 +25,10 @@ checked off when it has tests and every existing test still passes.
 - [x] `nerve fmt`: one standard style (4-space indents, operator and comma spacing, at most two blank lines), keeping comments, with `--check` for CI
 - [x] VS Code extension (`editors/vscode/`): highlighting including `{interpolation}`, auto-indent, folding, comments
 - [x] Bytecode compiler and stack VM, 1.9x to 5.1x faster than the tree-walker on the six programs in `bench/`. It is the default; `--engine tree` picks the tree-walker, and `nerve bytecode` shows the compiled code
+- [x] Structured concurrency: `race` and `parallel` blocks in both engines, with `do:` for branches of several steps. Tests try up to 100 orders picked from the seed and explain the one that fails; `FixedClock` time passes only when every branch is asleep
 
 ## Next
 
-- [ ] Structured concurrency: `race` and `parallel` blocks with a deterministic test scheduler (in both engines, compared by `internal/interp/engines_test.go`)
 - [ ] Docs site with a guide and every built-in
 
 ## Needs Raiyaan (skip in daily builds)
