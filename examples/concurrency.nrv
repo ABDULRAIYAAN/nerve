@@ -1,0 +1,97 @@
+# race and parallel run several pieces of code at the same time. Each line in
+# the block is one branch. In tests, sleeping takes no time, and Nerve tries
+# many orders to find bugs that only happen now and then.
+#
+#   nerve run examples/concurrency.nrv
+#   nerve test examples/concurrency.nrv
+
+service Web:
+    def get(site: str) -> str fails Offline
+
+# A pretend network, so this runs anywhere. Each site takes a while to answer.
+layer SlowWeb(delays: map) for Web needs Clock:
+    def get(site) -> str fails Offline:
+        if site not in delays:
+            fail Offline("{site} doesn't answer")
+        Clock.sleep(delays[site])
+        return "news from {site}"
+
+# parallel waits for every branch. If one fails, the rest are cancelled.
+def front_page() -> list needs Web fails Offline:
+    parallel:
+        world = Web.get("world")?
+        sport = Web.get("sport")?
+    return [world, sport]
+
+# race takes the first branch to finish and cancels the others.
+def fastest(a: str, b: str) -> str needs Web fails Offline:
+    race:
+        return Web.get(a)
+        return Web.get(b)
+
+# A time limit is a race against the clock. `do:` makes one branch out of
+# several lines.
+def get_within(site: str, ms: int) -> str needs Web, Clock fails Offline, TooSlow:
+    race:
+        return Web.get(site)
+        do:
+            Clock.sleep(ms)
+            fail TooSlow("{site} took more than {ms} ms")
+
+DELAYS = {"world": 90, "sport": 60, "mirror": 20}
+
+provide SlowWeb(DELAYS):
+    print(front_page() ?? ["no news"])
+    print(fastest("world", "mirror") ?? "no news")
+    match try get_within("world", 40):
+        case TooSlow:
+            print("gave up waiting")
+        case page:
+            print(page)
+
+test "parallel takes as long as the slowest branch":
+    provide FixedClock(0), SlowWeb(DELAYS):
+        assert front_page()? == ["news from world", "news from sport"]
+        assert Clock.now() == 90
+
+test "one failure stops the others":
+    provide FixedClock(0), SlowWeb({"world": 5000}):
+        r = try front_page()
+        assert r.name == "Offline"
+        assert Clock.now() == 0
+
+test "the fastest site wins":
+    provide FixedClock(0), SlowWeb(DELAYS):
+        assert fastest("world", "mirror")? == "news from mirror"
+        assert Clock.now() == 20
+
+test "a time limit" for ms in ints(1, 200):
+    provide FixedClock(0), SlowWeb(DELAYS):
+        r = try get_within("world", ms)
+        if ms < 90:
+            assert r.name == "TooSlow"
+        elif ms > 90:
+            assert r == "news from world"
+        assert Clock.now() == min(ms, 90)
+
+# Shop.take checks and changes the stock in one call, so two customers can't
+# both get the last one. With separate `left` and `set_left` calls they could:
+# try it, and Nerve shows the order in which it goes wrong.
+service Shop:
+    def take() -> bool
+
+layer Shelf(count: int) for Shop:
+    left = [count]
+    def take() -> bool:
+        if left[0] == 0:
+            return false
+        left[0] -= 1
+        return true
+
+test "only one customer gets the last item":
+    provide Shelf(1) as shelf:
+        parallel:
+            ada = Shop.take()
+            grace = Shop.take()
+        assert ada != grace
+        assert shelf.left == [0]

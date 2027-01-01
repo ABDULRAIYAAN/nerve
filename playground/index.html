@@ -185,7 +185,7 @@ const $ = (id) => document.getElementById(id);
 const src = $("src"), hl = $("hl"), gutter = $("gutter"), out = $("out");
 const buttons = ["run", "test", "check", "fmt"].map($);
 
-const KEYWORDS = new Set("def return if elif else while for in break continue pass true false nil and or not test assert needs fails fail try lambda provide service layer as struct match case".split(" "));
+const KEYWORDS = new Set("def return if elif else while for in break continue pass true false nil and or not test assert needs fails fail try lambda provide race parallel do service layer as struct match case import from".split(" "));
 const SERVICES = new Set(["Fs", "Clock", "Random", "Env"]);
 const TYPES = new Set(["int", "float", "str", "bool", "list", "map", "any", "function"]);
 
@@ -300,8 +300,8 @@ async function go(mode) {
 buttons.forEach((b) => b.addEventListener("click", () => go(b.id)));
 
 const select = $("example");
-const ORDER = ["config", "services", "properties", "errors", "structs", "clock", "hello"];
-const LABELS = { hello: "hello: the basics", config: "needs and provide", services: "your own services", properties: "property tests", errors: "errors with fails", structs: "structs and match", clock: "testing with time" };
+const ORDER = ["config", "services", "concurrency", "properties", "errors", "structs", "clock", "hello"];
+const LABELS = { hello: "hello: the basics", config: "needs and provide", services: "your own services", properties: "property tests", errors: "errors with fails", structs: "structs and match", clock: "testing with time", concurrency: "race and parallel" };
 const names = ORDER.filter((n) => EXAMPLES[n]).concat(Object.keys(EXAMPLES).filter((n) => !ORDER.includes(n)));
 for (const n of names) {
   const o = document.createElement("option");

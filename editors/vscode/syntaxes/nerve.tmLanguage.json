@@ -93,7 +93,7 @@
       "patterns": [
         {
           "name": "keyword.control.nerve",
-          "match": "\\b(if|elif|else|while|for|in|break|continue|pass|return|match|case|try|fail|assert|provide|as|import|from)\\b"
+          "match": "\\b(if|elif|else|while|for|in|break|continue|pass|return|match|case|try|fail|assert|provide|race|parallel|do|as|import|from)\\b"
         },
         {
           "name": "keyword.other.effect.nerve",
