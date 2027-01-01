@@ -217,6 +217,8 @@ func TestEnginesAgreeOnTrickyPrograms(t *testing.T) {
 		"error escapes each":    "def f(x):\n    return 1 / x\n[1, 0].each(f)",
 		"deep recursion":        "def f(n):\n    return f(n + 1)\nf(0)",
 		"deep through map":      "def f(n):\n    return [n + 1].map(f)[0]\nf(0)",
+		"default of itself":     "struct P:\n    x: any = P()\nP()",
+		"deep with names":       "def f(n, m):\n    if n == 0: return m\n    return f(m=m + 1, n=n - 1)\nprint(f(5000, 0))\nf(m=1, n=\"x\")",
 		"deep but fine":         "def f(n):\n    if n == 0: return 0\n    return 1 + f(n - 1)\nprint(f(9000))",
 		"type errors":           "def f(a: int) -> str:\n    return a\nprint(f(1))",
 		"param types":           "def f(a: list[int], b: float):\n    return b\nprint(f([1], 2))\nf([\"a\"], 1)",

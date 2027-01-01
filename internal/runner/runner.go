@@ -20,6 +20,10 @@ import (
 // MaxSteps is how much work one playground run may do.
 const MaxSteps = 5_000_000
 
+// MaxNesting keeps a run well inside the browser's call stack. Node stops
+// somewhere after 2,400.
+const MaxNesting = 500
+
 // Result is what a run produced.
 type Result struct {
 	Output string
@@ -54,7 +58,7 @@ func Run(src, mode string, seed int64) Result {
 		return Result{Output: out.String()}
 	}
 	in := interp.NewVM(&out)
-	in.MaxSteps = MaxSteps
+	in.MaxSteps, in.MaxNesting = MaxSteps, MaxNesting
 	switch mode {
 	case "check":
 		return Result{Output: "no problems found\n", OK: true}

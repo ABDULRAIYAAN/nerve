@@ -110,6 +110,11 @@ type Interp struct {
 	// limit). The browser playground uses it so an endless loop can't hang the page.
 	MaxSteps int
 	steps    int
+
+	// MaxNesting limits how deep the VM may go through Go code (0 = no
+	// limit): a function called by xs.map(), a layer's method, a field
+	// default. Those use the Go stack, which is small in a browser.
+	MaxNesting int
 }
 
 func (in *Interp) step(at token.Pos) error {
@@ -994,38 +999,46 @@ func (in *Interp) callNamed(fn Value, args []Value, kw map[string]Value, order [
 	case *StructType:
 		return in.construct(f, args, kw, order, at)
 	case *Function:
-		// Put named arguments in their parameter's place.
-		full := make([]Value, len(f.Def.Params))
-		set := make([]bool, len(full))
-		if len(args) > len(full) {
-			return nil, rtErr(at, "%s() takes %d argument%s but got %d", f.Def.Name, len(full), plural(len(full)), len(args)+len(order))
-		}
-		for i, a := range args {
-			full[i], set[i] = a, true
-		}
-		for _, name := range order {
-			idx := -1
-			for i, p := range f.Def.Params {
-				if p.Name == name {
-					idx = i
-				}
-			}
-			if idx < 0 {
-				return nil, rtErr(at, "%s() has no parameter '%s'", f.Def.Name, name)
-			}
-			if set[idx] {
-				return nil, rtErr(at, "%s() got '%s' twice", f.Def.Name, name)
-			}
-			full[idx], set[idx] = kw[name], true
-		}
-		for i, ok := range set {
-			if !ok {
-				return nil, rtErr(at, "%s() is missing '%s'", f.Def.Name, f.Def.Params[i].Name)
-			}
+		full, err := f.bindNamed(args, kw, order, at)
+		if err != nil {
+			return nil, err
 		}
 		return in.callFunction(f, full, at)
 	}
 	return nil, rtErr(at, "named arguments like %s=... only work for structs and functions you define", order[0])
+}
+
+// bindNamed puts named arguments in their parameter's place.
+func (f *Function) bindNamed(args []Value, kw map[string]Value, order []string, at token.Pos) ([]Value, error) {
+	full := make([]Value, len(f.Def.Params))
+	set := make([]bool, len(full))
+	if len(args) > len(full) {
+		return nil, rtErr(at, "%s() takes %d argument%s but got %d", f.Def.Name, len(full), plural(len(full)), len(args)+len(order))
+	}
+	for i, a := range args {
+		full[i], set[i] = a, true
+	}
+	for _, name := range order {
+		idx := -1
+		for i, p := range f.Def.Params {
+			if p.Name == name {
+				idx = i
+			}
+		}
+		if idx < 0 {
+			return nil, rtErr(at, "%s() has no parameter '%s'", f.Def.Name, name)
+		}
+		if set[idx] {
+			return nil, rtErr(at, "%s() got '%s' twice", f.Def.Name, name)
+		}
+		full[idx], set[idx] = kw[name], true
+	}
+	for i, ok := range set {
+		if !ok {
+			return nil, rtErr(at, "%s() is missing '%s'", f.Def.Name, f.Def.Params[i].Name)
+		}
+	}
+	return full, nil
 }
 
 // CallValue calls any callable Nerve value.
@@ -1053,6 +1066,9 @@ func (in *Interp) callFunction(f *Function, args []Value, at token.Pos) (Value, 
 		return nil, err
 	}
 	if f.code != nil {
+		if err := in.checkNesting(at); err != nil {
+			return nil, err
+		}
 		return in.vmCall(f, args)
 	}
 	d := f.Def

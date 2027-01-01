@@ -23,6 +23,7 @@ type machine struct {
 	sp     int // the first unused stack slot, kept up to date around calls into Go
 	frames []frame
 	tests  *unit // the file whose tests are running
+	nested int   // how many loops are running inside each other
 }
 
 // unit is a compiled file linked to its top-level variables.
@@ -105,7 +106,17 @@ func (in *Interp) vmEnter(f *Function, args []Value) (Value, []Cell, error) {
 	m.grow(base + len(args))
 	copy(m.stack[base:], args)
 	in.pushFrame(f, base, base)
-	return in.loop()
+	m.nested++
+	v, cells, err := in.loop()
+	m.nested--
+	return v, cells, err
+}
+
+func (in *Interp) checkNesting(at token.Pos) error {
+	if in.MaxNesting > 0 && in.vm != nil && in.vm.nested >= in.MaxNesting {
+		return rtErr(at, "too much recursion through calls like map() or a layer's methods (more than %d deep)", in.MaxNesting)
+	}
+	return nil
 }
 
 func (m *machine) grow(size int) {
@@ -538,6 +549,21 @@ frames:
 				kw := make(map[string]Value, len(names))
 				for i, name := range names {
 					kw[name] = stack[first+i]
+				}
+				if f, ok := stack[ret].(*Function); ok {
+					// Every parameter gets one argument, so they fit where
+					// the arguments are now.
+					var args []Value
+					if args, err = f.bindNamed(stack[ret+1:first], kw, names, fn.Pos[ip-1]); err != nil {
+						break
+					}
+					if err = in.checkCall(f, args, fn.Pos[ip-1]); err != nil {
+						break
+					}
+					copy(stack[ret+1:], args)
+					m.top().ip = ip
+					in.pushFrame(f, ret+1, ret)
+					continue frames
 				}
 				m.sp = sp
 				var v Value

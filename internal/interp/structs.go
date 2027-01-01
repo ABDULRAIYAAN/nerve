@@ -78,7 +78,15 @@ func (in *Interp) construct(t *StructType, args []Value, kw map[string]Value, kw
 			}
 			// Defaults are worked out fresh for every value, so a default
 			// list is never shared between two structs.
+			if in.depth >= MaxDepth {
+				return nil, rtErr(at, "too much recursion: the default of %s.%s keeps making another %s", d.Name, f.Name, d.Name)
+			}
+			if err := in.checkNesting(at); err != nil {
+				return nil, err
+			}
+			in.depth++
 			v, err := t.defaultValue(in, i)
+			in.depth--
 			if err != nil {
 				return nil, err
 			}
