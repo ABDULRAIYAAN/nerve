@@ -32,3 +32,13 @@ func TestSandbox(t *testing.T) {
 		t.Errorf("got %q", r.Output)
 	}
 }
+
+func TestFormatMode(t *testing.T) {
+	r := Run("x=1+2\n", "fmt", 1)
+	if !r.OK || r.Output != "x = 1 + 2\n" {
+		t.Errorf("got %+v", r)
+	}
+	if r := Run("if x\n", "fmt", 1); r.OK {
+		t.Errorf("broken code should not format: %+v", r)
+	}
+}

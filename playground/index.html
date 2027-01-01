@@ -147,6 +147,7 @@
   <button id="run" class="primary" disabled>run</button>
   <button id="test" disabled>test</button>
   <button id="check" disabled>check</button>
+  <button id="fmt" disabled>format</button>
   <span class="status"><span id="dot" class="dot"></span><span id="status">loading nerve</span></span>
   <span class="kbd">ctrl + enter to run</span>
 </div>
@@ -182,7 +183,7 @@ const EXAMPLES = /*EXAMPLES*/{};
 
 const $ = (id) => document.getElementById(id);
 const src = $("src"), hl = $("hl"), gutter = $("gutter"), out = $("out");
-const buttons = ["run", "test", "check"].map($);
+const buttons = ["run", "test", "check", "fmt"].map($);
 
 const KEYWORDS = new Set("def return if elif else while for in break continue pass true false nil and or not test assert needs fails fail try lambda provide service layer as struct match case".split(" "));
 const SERVICES = new Set(["Fs", "Clock", "Random", "Env"]);
@@ -274,11 +275,17 @@ async function go(mode) {
   busy = true;
   buttons.forEach((b) => (b.disabled = true));
   $("dot").className = "dot busy";
-  $("status").textContent = mode === "test" ? "testing" : mode === "check" ? "checking" : "running";
+  $("status").textContent = { test: "testing", check: "checking", fmt: "formatting" }[mode] || "running";
   const t0 = performance.now();
   try {
     const seed = Math.floor(Math.random() * 1e6);
     const r = await nerveRun(src.value, mode, seed);
+    if (mode === "fmt" && r.ok) {
+      const changed = r.output !== src.value;
+      src.value = r.output;
+      refresh();
+      r.output = changed ? "formatted: spacing and indentation tidied, meaning unchanged" : "already formatted";
+    }
     const text = r.output === "" ? (r.ok ? "(no output)" : "") : r.output;
     out.innerHTML = colorize(text);
     $("took").textContent = Math.round(performance.now() - t0) + " ms";

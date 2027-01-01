@@ -23,11 +23,11 @@ checked off when it has tests and every existing test still passes.
 - [x] Static type checking: parameters, returns, struct fields, operators, conditions and loops, reporting only what is certain
 - [x] Modules: `import config` and `from config import page_size` from `.nrv` files in the same folder, with needs/fails/type checks across files and import-loop detection
 - [x] `nerve fmt`: one standard style (4-space indents, operator and comma spacing, at most two blank lines), keeping comments, with `--check` for CI
+- [x] VS Code extension (`editors/vscode/`): highlighting including `{interpolation}`, auto-indent, folding, comments
 
 ## Next
 
 - [ ] Bytecode compiler and stack VM, with a benchmark against the tree-walker
-- [ ] VS Code extension with syntax highlighting
 - [ ] Structured concurrency: `race` and `parallel` blocks with a deterministic test scheduler
 - [ ] Docs site with a guide and every built-in
 

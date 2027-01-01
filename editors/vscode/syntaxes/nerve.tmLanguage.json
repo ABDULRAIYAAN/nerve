@@ -1,0 +1,143 @@
+{
+  "$schema": "https://raw.githubusercontent.com/martinring/tmlanguage/master/tmlanguage.json",
+  "name": "Nerve",
+  "scopeName": "source.nerve",
+  "patterns": [
+    { "include": "#comment" },
+    { "include": "#test" },
+    { "include": "#def" },
+    { "include": "#type-decl" },
+    { "include": "#layer" },
+    { "include": "#string" },
+    { "include": "#number" },
+    { "include": "#keyword" },
+    { "include": "#constant" },
+    { "include": "#service" },
+    { "include": "#type" },
+    { "include": "#error-name" },
+    { "include": "#call" },
+    { "include": "#operator" }
+  ],
+  "repository": {
+    "comment": {
+      "name": "comment.line.number-sign.nerve",
+      "match": "#.*$"
+    },
+    "test": {
+      "begin": "^\\s*(test)\\s+(?=\")",
+      "beginCaptures": { "1": { "name": "keyword.control.test.nerve" } },
+      "end": "(?<=\")",
+      "patterns": [
+        {
+          "name": "string.quoted.double.test-name.nerve",
+          "begin": "\"",
+          "end": "\"",
+          "patterns": [{ "include": "#escape" }]
+        }
+      ]
+    },
+    "def": {
+      "match": "\\b(def)\\s+([A-Za-z_][A-Za-z0-9_]*)",
+      "captures": {
+        "1": { "name": "storage.type.function.nerve" },
+        "2": { "name": "entity.name.function.nerve" }
+      }
+    },
+    "type-decl": {
+      "match": "\\b(struct|service)\\s+([A-Za-z_][A-Za-z0-9_]*)",
+      "captures": {
+        "1": { "name": "storage.type.nerve" },
+        "2": { "name": "entity.name.type.nerve" }
+      }
+    },
+    "layer": {
+      "match": "\\b(layer)\\s+([A-Za-z_][A-Za-z0-9_]*)",
+      "captures": {
+        "1": { "name": "storage.type.nerve" },
+        "2": { "name": "entity.name.type.nerve" }
+      }
+    },
+    "string": {
+      "name": "string.quoted.double.nerve",
+      "begin": "\"",
+      "end": "\"|$",
+      "patterns": [
+        { "include": "#escape" },
+        {
+          "name": "meta.interpolation.nerve",
+          "begin": "\\{",
+          "beginCaptures": { "0": { "name": "punctuation.section.interpolation.begin.nerve" } },
+          "end": "\\}",
+          "endCaptures": { "0": { "name": "punctuation.section.interpolation.end.nerve" } },
+          "contentName": "source.nerve.embedded",
+          "patterns": [
+            { "include": "#number" },
+            { "include": "#keyword" },
+            { "include": "#constant" },
+            { "include": "#service" },
+            { "include": "#call" },
+            { "include": "#operator" }
+          ]
+        }
+      ]
+    },
+    "escape": {
+      "name": "constant.character.escape.nerve",
+      "match": "\\\\[nrt0\\\\\"{]"
+    },
+    "number": {
+      "name": "constant.numeric.nerve",
+      "match": "\\b[0-9][0-9_]*(\\.[0-9]+)?\\b"
+    },
+    "keyword": {
+      "patterns": [
+        {
+          "name": "keyword.control.nerve",
+          "match": "\\b(if|elif|else|while|for|in|break|continue|pass|return|match|case|try|fail|assert|provide|as|import|from)\\b"
+        },
+        {
+          "name": "keyword.other.effect.nerve",
+          "match": "\\b(needs|fails)\\b"
+        },
+        {
+          "name": "keyword.operator.logical.nerve",
+          "match": "\\b(and|or|not)\\b"
+        },
+        {
+          "name": "storage.type.nerve",
+          "match": "\\b(def|lambda|struct|service|layer|test)\\b"
+        }
+      ]
+    },
+    "constant": {
+      "name": "constant.language.nerve",
+      "match": "\\b(true|false|nil)\\b"
+    },
+    "service": {
+      "name": "support.class.service.nerve",
+      "match": "\\b(Fs|Clock|Random|Env|RealFs|MemFs|SystemClock|FixedClock|SystemRandom|SeededRandom|RealEnv|FakeEnv)\\b"
+    },
+    "type": {
+      "name": "support.type.nerve",
+      "match": "\\b(int|float|str|bool|list|map|any|function)\\b"
+    },
+    "error-name": {
+      "name": "entity.name.type.nerve",
+      "match": "\\b[A-Z][A-Za-z0-9_]*\\b"
+    },
+    "call": {
+      "match": "\\b([a-z_][A-Za-z0-9_]*)\\s*(?=\\()",
+      "captures": { "1": { "name": "entity.name.function.call.nerve" } }
+    },
+    "operator": {
+      "patterns": [
+        { "name": "keyword.operator.coalesce.nerve", "match": "\\?\\?" },
+        { "name": "keyword.operator.try.nerve", "match": "\\?" },
+        { "name": "keyword.operator.arrow.nerve", "match": "->" },
+        { "name": "keyword.operator.comparison.nerve", "match": "==|!=|<=|>=|<|>" },
+        { "name": "keyword.operator.assignment.nerve", "match": "\\+=|-=|\\*=|/=|=" },
+        { "name": "keyword.operator.arithmetic.nerve", "match": "\\+|-|\\*|/|%|\\|" }
+      ]
+    }
+  }
+}

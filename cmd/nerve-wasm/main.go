@@ -5,7 +5,7 @@
 //
 //	nerveRun(source, mode, seed) -> Promise<{output, ok}>
 //
-// where mode is "run", "test" or "check".
+// where mode is "run", "test", "check" or "fmt".
 package main
 
 import (

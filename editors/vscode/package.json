@@ -1,0 +1,33 @@
+{
+  "name": "nerve-lang",
+  "displayName": "Nerve",
+  "description": "Syntax highlighting, indentation and comments for the Nerve language (.nrv)",
+  "version": "0.1.0",
+  "publisher": "abdulraiyaan",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/ABDULRAIYAAN/nerve"
+  },
+  "engines": {
+    "vscode": "^1.80.0"
+  },
+  "categories": ["Programming Languages"],
+  "contributes": {
+    "languages": [
+      {
+        "id": "nerve",
+        "aliases": ["Nerve", "nerve"],
+        "extensions": [".nrv"],
+        "configuration": "./language-configuration.json"
+      }
+    ],
+    "grammars": [
+      {
+        "language": "nerve",
+        "scopeName": "source.nerve",
+        "path": "./syntaxes/nerve.tmLanguage.json"
+      }
+    ]
+  }
+}

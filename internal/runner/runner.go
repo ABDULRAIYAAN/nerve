@@ -11,6 +11,7 @@ import (
 	"github.com/ABDULRAIYAAN/nerve/internal/ast"
 	"github.com/ABDULRAIYAAN/nerve/internal/check"
 	"github.com/ABDULRAIYAAN/nerve/internal/diag"
+	"github.com/ABDULRAIYAAN/nerve/internal/format"
 	"github.com/ABDULRAIYAAN/nerve/internal/interp"
 	"github.com/ABDULRAIYAAN/nerve/internal/parser"
 	"github.com/ABDULRAIYAAN/nerve/internal/types"
@@ -25,10 +26,18 @@ type Result struct {
 	OK     bool
 }
 
-// Run does "run", "test" or "check" on src, with a sandboxed file system.
+// Run does "run", "test", "check" or "fmt" on src, with a sandboxed file
+// system. For "fmt", Output is the formatted source.
 func Run(src, mode string, seed int64) Result {
 	const file = "main.nrv"
 	var out bytes.Buffer
+	if mode == "fmt" {
+		formatted, err := format.Source(src)
+		if err != nil {
+			return Result{Output: diag.Render(file, src, err)}
+		}
+		return Result{Output: formatted, OK: true}
+	}
 	prog, err := parser.Parse(src)
 	if err != nil {
 		return Result{Output: diag.Render(file, src, err)}

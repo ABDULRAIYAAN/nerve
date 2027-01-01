@@ -285,6 +285,10 @@ FAIL  all rows fit on the pages
 
 Use several inputs at once with commas: `for rows in ints(0, 10000), per_page in ints(1, 100):`. Change how many inputs are tried with `--cases 500`.
 
+## Editors
+
+`editors/vscode/` is a VS Code extension with syntax highlighting, auto-indent after `:`, folding and comment toggling for `.nrv` files. See its README to install it.
+
 ## Playground
 
 `playground/` holds a browser version of Nerve, compiled to WebAssembly, with every example built in. Build it with `go run ./playground/gen` and serve `playground/dist/`. In the playground the file system is in memory and endless loops are stopped, so nothing touches the visitor's computer.
