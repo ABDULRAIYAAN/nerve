@@ -136,6 +136,7 @@ type Token struct {
 	Kind Kind
 	Text string // the raw text (for names and numbers) or decoded value (for strings)
 	Pos  Pos
+	End  Pos // just after the token's last character (same line)
 }
 
 func (t Token) String() string {

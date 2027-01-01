@@ -18,6 +18,7 @@ import (
 	"github.com/ABDULRAIYAAN/nerve/internal/ast"
 	"github.com/ABDULRAIYAAN/nerve/internal/check"
 	"github.com/ABDULRAIYAAN/nerve/internal/diag"
+	"github.com/ABDULRAIYAAN/nerve/internal/format"
 	"github.com/ABDULRAIYAAN/nerve/internal/interp"
 	"github.com/ABDULRAIYAAN/nerve/internal/loader"
 	"github.com/ABDULRAIYAAN/nerve/internal/types"
@@ -32,6 +33,8 @@ Usage:
   nerve test [file or folder] [-k name] [--seed n] [--cases n]
                                     run test blocks (default: this folder)
   nerve check [file or folder]      find mistakes without running anything
+  nerve fmt [--check] [file or folder]
+                                    rewrite files in the standard style (--check: only list them)
   nerve                             start the interactive prompt (also: nerve repl)
   nerve version                     print the version
 `
@@ -69,6 +72,8 @@ func run(args []string) int {
 			path = args[1]
 		}
 		return cmdCheck(path)
+	case "fmt":
+		return cmdFmt(args[1:])
 	case "version", "--version", "-v":
 		fmt.Println("nerve", version)
 		return 0
@@ -264,6 +269,56 @@ func cmdTest(args []string) int {
 		return 1
 	}
 	fmt.Println(paint("32", summary))
+	return 0
+}
+
+func cmdFmt(args []string) int {
+	path, checkOnly := ".", false
+	for _, a := range args {
+		if a == "--check" {
+			checkOnly = true
+		} else {
+			path = a
+		}
+	}
+	files, err := nrvFiles(path)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "nerve fmt:", err)
+		return 2
+	}
+	changed, failed := 0, 0
+	for _, f := range files {
+		b, err := os.ReadFile(f)
+		if err != nil {
+			fmt.Fprintln(os.Stderr, "nerve fmt:", err)
+			failed++
+			continue
+		}
+		out, err := format.Source(string(b))
+		if err != nil {
+			printErr(f, string(b), err)
+			failed++
+			continue
+		}
+		if out == string(b) {
+			continue
+		}
+		changed++
+		if checkOnly {
+			fmt.Println(f)
+			continue
+		}
+		info, _ := os.Stat(f)
+		if err := os.WriteFile(f, []byte(out), info.Mode().Perm()); err != nil {
+			fmt.Fprintln(os.Stderr, "nerve fmt:", err)
+			failed++
+			continue
+		}
+		fmt.Println("formatted", f)
+	}
+	if failed > 0 || (checkOnly && changed > 0) {
+		return 1
+	}
 	return 0
 }
 

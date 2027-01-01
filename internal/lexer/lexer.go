@@ -60,7 +60,7 @@ func (l *lexer) advance() rune {
 }
 
 func (l *lexer) emit(k token.Kind, text string, p token.Pos) {
-	l.toks = append(l.toks, token.Token{Kind: k, Text: text, Pos: p})
+	l.toks = append(l.toks, token.Token{Kind: k, Text: text, Pos: p, End: l.pos()})
 }
 
 func (l *lexer) lastKind() token.Kind {

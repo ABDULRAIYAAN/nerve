@@ -62,6 +62,7 @@ nerve test examples              # run every test block in a folder
 nerve test examples -k clock     # only tests whose name contains "clock"
 nerve test examples --seed 42    # repeat a property test run exactly
 nerve check examples             # find mistakes without running anything
+nerve fmt examples               # rewrite files in the standard style (--check to only list them)
 ```
 
 ## A tour
@@ -301,6 +302,7 @@ Nerve is written in Go with no dependencies.
 | Type checker | `internal/types` | Follows the types it can be sure of and reports mismatches; unknown never errors |
 | Interpreter | `internal/interp` | Walks the tree; services are looked up in a stack of `provide` frames |
 | Property tests | `internal/interp/property.go` | Generators, the run loop and shrinking |
+| Formatter | `internal/format` | Rewrites code in one style, keeping comments; refuses any change to the tokens |
 | Diagnostics | `internal/diag` | Prints errors with the source line and a caret |
 | Playground | `cmd/nerve-wasm`, `playground/` | WebAssembly build and the browser page |
 
