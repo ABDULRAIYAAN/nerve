@@ -1,0 +1,32 @@
+struct User:
+    name: str
+    age: int = 0
+
+def add(a: int, b: int) -> int:
+    return a + b
+
+def greet(u: User) -> str:
+    return "hi " + u.nam
+
+def total(xs: list[int]) -> int:
+    t = 0
+    for x in xs:
+        t += x
+    return t
+
+def label(n: int) -> str:
+    return n * 2
+
+print(add(1, "2"))
+print("total: " + total([1, 2]))
+u = User(name=5)
+u.age = "old"
+if len([1]):
+    pass
+count = 3
+print(count < "4")
+print(total(["a", "b"]))
+for ch in 42:
+    pass
+def nothing() -> int:
+    return

@@ -11,6 +11,7 @@ import (
 	"github.com/ABDULRAIYAAN/nerve/internal/diag"
 	"github.com/ABDULRAIYAAN/nerve/internal/interp"
 	"github.com/ABDULRAIYAAN/nerve/internal/parser"
+	"github.com/ABDULRAIYAAN/nerve/internal/types"
 )
 
 // repl reads Nerve code line by line and runs it. A line ending in ':' starts
@@ -89,7 +90,11 @@ func runSnippet(vm *interp.Interp, history, snippet string, out io.Writer) strin
 	}
 	offset := strings.Count(history, "\n")
 	bad := false
-	for _, e := range check.Check(fullProg) {
+	problems := check.Check(fullProg)
+	if len(problems) == 0 {
+		problems = types.Check(fullProg)
+	}
+	for _, e := range problems {
 		if e.Pos.Line <= offset {
 			continue // already reported when that line was typed
 		}

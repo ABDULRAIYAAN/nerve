@@ -20,10 +20,10 @@ checked off when it has tests and every existing test still passes.
 - [x] `match` with literal, `|`, capture, struct, error-name and `_` patterns, plus `if` guards
 - [x] Interactive REPL: `nerve` with no file, `:reset` and `:quit`
 - [x] Browser playground: Nerve compiled to WebAssembly with a sandboxed file system and a step limit, all examples built in (`go run ./playground/gen`)
+- [x] Static type checking: parameters, returns, struct fields, operators, conditions and loops, reporting only what is certain
 
 ## Next
 
-- [ ] Static type checking of annotations (catch `add(1, "2")` before running)
 - [ ] Bytecode compiler and stack VM, with a benchmark against the tree-walker
 - [ ] Host the browser playground on Vercel and link it from the README (the playground itself is built, see `playground/`)
 - [ ] `nerve fmt`: one standard format for all Nerve code

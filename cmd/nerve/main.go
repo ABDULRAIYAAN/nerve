@@ -20,6 +20,7 @@ import (
 	"github.com/ABDULRAIYAAN/nerve/internal/diag"
 	"github.com/ABDULRAIYAAN/nerve/internal/interp"
 	"github.com/ABDULRAIYAAN/nerve/internal/parser"
+	"github.com/ABDULRAIYAAN/nerve/internal/types"
 )
 
 const version = "0.1.0"
@@ -96,7 +97,11 @@ func load(path string) (*ast.Program, string, bool) {
 		printErr(path, src, err)
 		return nil, src, false
 	}
-	if errs := check.Check(prog); len(errs) > 0 {
+	errs := check.Check(prog)
+	if len(errs) == 0 {
+		errs = types.Check(prog)
+	}
+	if len(errs) > 0 {
 		for _, e := range errs {
 			printErr(path, src, e)
 		}

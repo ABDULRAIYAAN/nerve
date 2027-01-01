@@ -27,6 +27,7 @@ In most languages any function can quietly read files, call the network or check
 - **Hermetic tests**: a test starts with no services at all. If it touches `Fs` without a `provide`, Nerve stops and tells you which layer to use.
 - **`fails`**: a function lists the errors it can fail with. Callers must handle them with `?` (pass it up), `??` (use a fallback) or `try` (look at the error).
 - **Property tests**: `test "name" for x in ints(0, 1000):` runs a test with many generated inputs and shrinks a failure to the smallest example.
+- **Type checking before it runs**: types you write (parameters, return types, struct fields) are checked along with what Nerve can see for itself, like literals. It only reports what it is sure of, so valid code is never rejected.
 - **Clear errors**: every problem points at the exact line and says how to fix it.
 
 ```
@@ -117,6 +118,27 @@ def describe(value) -> str:
 ```
 
 A lowercase name in a pattern captures the value (`n`, `a`), a capitalized one matches a struct or an error by name, and `_` matches anything. Pair `match` with `try` to handle each error differently: `match try find(users, "Grace"):`. Named arguments work for your own functions too: `area(w=3, h=2)`.
+
+### Type checking
+
+Nerve doesn't make you write types, but the ones you write are checked before anything runs:
+
+```python
+def add(a: int, b: int) -> int:
+    return a + b
+
+print(add(1, "2"))
+print("total: " + add(1, 2))
+```
+
+```
+type error: add() expects b to be int, but this is str
+  --> sum.nrv:4:14
+type error: can't use '+' on str and int. To join text and a value, use "{value}" inside the string, or str(value)
+  --> sum.nrv:5:17
+```
+
+It also catches a misspelt struct field, a wrong return type, a condition that isn't true or false, and a loop over something that isn't a list. When a type can't be known for sure (a variable that holds an int in one place and a str in another), Nerve stays quiet.
 
 ### Services and layers
 
@@ -261,6 +283,7 @@ Nerve is written in Go with no dependencies.
 | Lexer | `internal/lexer` | Turns text into tokens, tracking indentation to emit `indent` and `dedent` |
 | Parser | `internal/parser` | Recursive descent with precedence climbing, builds the syntax tree |
 | Checker | `internal/check` | Verifies `needs`, `fails`, layers, names and placement before anything runs |
+| Type checker | `internal/types` | Follows the types it can be sure of and reports mismatches; unknown never errors |
 | Interpreter | `internal/interp` | Walks the tree; services are looked up in a stack of `provide` frames |
 | Property tests | `internal/interp/property.go` | Generators, the run loop and shrinking |
 | Diagnostics | `internal/diag` | Prints errors with the source line and a caret |

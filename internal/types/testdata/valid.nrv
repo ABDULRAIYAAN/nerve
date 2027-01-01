@@ -1,0 +1,86 @@
+# all valid: nothing here may be reported
+x = 1
+x = "now a string"
+print(x + "!")
+y = 1
+y = 2.5
+print(y * 2)
+def f(n):
+    return n
+print(f(1) + 2, f("a") + "b")
+def g(a: float) -> float:
+    return a
+print(g(3))
+def h(xs: list) -> int:
+    return len(xs)
+print(h([1, "a"]))
+items = []
+items.push(3)
+print(items[0] + 1)
+m = {"a": 1}
+print(m["a"] + 1, m.get("b") ?? 0)
+def maybe(n: int) -> int fails Bad:
+    if n < 0: fail Bad
+    return n
+v = maybe(3) ?? 0
+print(v + 1)
+r = try maybe(-1)
+print(is_error(r))
+def pick(flag: bool) -> str:
+    if flag:
+        return "yes"
+    return "no"
+total = 0
+for i in range(5):
+    total += i
+print(total + 1)
+word = ""
+for ch in "abc":
+    word += ch
+print(word + "!")
+def loop():
+    z = 0
+    i = 0
+    while i < 3:
+        z = z + i
+        i += 1
+    return z
+def shadow(len):
+    return len
+print(shadow(5))
+def add(a: int, b: int) -> int:
+    return a + b
+def apply(add, v):
+    return add(v, "x")
+struct P:
+    a: int
+    b: list = []
+p = P(1)
+p.b.push("s")
+print(p.a + 1, len(p.b))
+def opt(n: int):
+    if n > 0:
+        return n
+    return
+print(opt(1))
+fs = [lambda q: q + 1]
+print(fs[0](1))
+e = nil
+e = 5
+print(e)
+s = "a" * 3
+print(s + "b", [1] + [2])
+def nums() -> list[int]:
+    return []
+print(nums() + [1])
+def fl() -> float:
+    return 1
+match 3:
+    case n if n > 2:
+        print(n + 1)
+    case _:
+        pass
+test "p" for n in ints(0, 10), t in strs(3), xs in lists(ints(0, 3), 4):
+    assert n + 1 > n
+    assert len(t + "x") > 0
+    assert len(xs + [1]) > 0

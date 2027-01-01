@@ -23,3 +23,11 @@ Then structs and `match`. `struct User:` lists typed fields, with optional defau
 `match` tries cases in order. I kept the patterns small: literals, `a | b`, `_`, a lowercase name that captures the value, a capitalized name that matches a struct or an error with that name, and struct patterns like `User(name=n, age=a)`, all with optional `if` guards. One choice I made on purpose: a capture like `case x:` does not catch errors, only `_` or the error's name does. Otherwise `match try load(p):` with a `case text:` branch would quietly catch an IoError as if it were text.
 
 Then a REPL and a browser playground. The REPL checks each snippet together with everything typed before it, so earlier names are known, but only runs the new lines. The playground is the same interpreter compiled to WebAssembly (3.8 MB). Two things made it safe to run strangers' code: a sandbox mode that provides an in-memory file system instead of the real one, and a step limit so `while true:` stops with a message instead of freezing the tab. The run happens in a goroutine that resolves a JavaScript Promise, so `Clock.sleep` doesn't block the browser's event loop.
+
+## 2027-01-01
+
+Added a static type checker. Nerve stays dynamically typed, so the checker has one hard rule: report only what is certain. Every expression gets a type or "unknown", and unknown never produces an error. Types come from literals, annotated parameters, return types, struct fields and a table of built-ins.
+
+Variables were the tricky part. A variable can hold an int on one line and a str later, and in a loop a later line can change what an earlier line sees. So the checker first walks each function body twice just to learn variable types, and any variable given two different types becomes unknown. Only then does it check. A name that is ever used as a parameter or variable is not trusted to mean the function of the same name.
+
+To keep myself honest I wrote a file of about 60 lines of tricky but valid code (reassigned variables, int passed to float, shadowed function names, lambdas, property-test inputs) that must produce zero errors, next to a file of 11 real mistakes that must all be caught. Both run as Go tests, along with every example.
