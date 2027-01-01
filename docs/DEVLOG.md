@@ -41,3 +41,13 @@ Last one today: `nerve fmt`. Printing the syntax tree back out would lose commen
 The first version put a comment that sat between two functions inside the function above it. Comments on their own line now follow whichever neighbouring line they were indented like.
 
 Then editor support. `editors/vscode/` is a small VS Code extension: a TextMate grammar that colours keywords, services, types, test names and the `{expressions}` inside strings, plus rules to indent after a line ending in `:` and to fold blocks. I tested the grammar by running it through the same tokenizer VS Code uses and checking the scope of every piece of a sample file. The playground got a format button too, running the same formatter in the browser.
+
+Evening: the bytecode compiler and a stack VM. Until now Nerve walked the syntax tree, so every time a loop turned it looked up each variable by name in a map, and every call built a new map for its variables. The compiler does that work once. Each variable gets a numbered slot on the stack, and the VM just runs a list of small instructions.
+
+The awkward variables are the ones an inner function uses, because the inner function can outlive the call. Those get a cell on the heap that both functions share. Nerve has one more twist: a name read before it is assigned in a function means the outer variable, and that can depend on which branch ran. So a slot can be "not set yet", and then the VM follows a list of other places the name could come from.
+
+The tree-walker stays as the reference. The tests run every example, every interpreter test and 4,000 random programs on both engines and compare everything a user can see, including where errors point. To check that these tests can fail, I broke the VM on purpose in nine places. Seven were caught, and the other two turned out to be changes that give the same results.
+
+My first VM was only 1.7x to 3.5x faster, and plain loops were the disappointing part. The profiler showed Go saving about 17 variables to memory on every instruction, because a call could change any of them. Splitting the loop in two, an outer one per function call and an inner one per instruction, brought it to 2.0x on maps and text, around 2.6x to 2.9x on loops, lists, structs and lambdas, and 5.0x on function calls.
+
+Comparing two engines also made me look hard at the first one, and I found four old bugs. `xs[next()] += 1` called `next()` twice. Struct defaults and layers from an imported file looked names up in the main program instead of their own file. `range()` with two very far apart numbers crashed Nerve itself. And an error inside an imported file was shown with the main file's name. All four are fixed.

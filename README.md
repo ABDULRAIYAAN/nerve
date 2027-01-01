@@ -63,7 +63,10 @@ nerve test examples -k clock     # only tests whose name contains "clock"
 nerve test examples --seed 42    # repeat a property test run exactly
 nerve check examples             # find mistakes without running anything
 nerve fmt examples               # rewrite files in the standard style (--check to only list them)
+nerve bytecode add.nrv           # show the instructions a program compiles to
 ```
+
+`run` and `test` compile a program to bytecode and run it on a virtual machine. Add `--engine tree` to walk the syntax tree instead; it is slower and gives the same results.
 
 ## A tour
 
@@ -285,6 +288,53 @@ FAIL  all rows fit on the pages
 
 Use several inputs at once with commas: `for rows in ints(0, 10000), per_page in ints(1, 100):`. Change how many inputs are tried with `--cases 500`.
 
+## Speed
+
+Nerve has two engines. The tree-walker follows the syntax tree directly and is the reference for what a program means. The VM first compiles the program to instructions for a stack machine, which saves looking up every name again and again. Here is `add.nrv` and what `nerve bytecode add.nrv` prints for it (source line, instruction number, instruction):
+
+```python
+def add(a, b):
+    return a + b
+
+print(add(1, 2))
+```
+
+```
+top level
+   1     0  closure        add
+         1  set global     add
+   4     2  global         print
+         3  global         add
+         4  const          1
+         5  const          2
+         6  call           2
+         7  call           1
+         8  discard
+         9  end
+
+add(a, b)
+   2     0  local          a
+         1  local          b
+         2  add
+         3  return
+   1     4  end
+```
+
+Time to run the programs in `bench/`, compiling included. These are medians of five runs on a 2-core Intel Xeon cloud machine with Go 1.27.5, measured on 2027-01-01:
+
+| Program | Mostly tests | Tree-walker | VM | Faster |
+|---|---|---|---|---|
+| `calls.nrv` | function calls | 5.81 ms | 1.17 ms | 5.0x |
+| `loops.nrv` | loops and arithmetic | 12.55 ms | 4.32 ms | 2.9x |
+| `primes.nrv` | lists | 10.00 ms | 3.58 ms | 2.8x |
+| `shapes.nrv` | structs and `match` | 9.31 ms | 3.61 ms | 2.6x |
+| `closures.nrv` | lambdas, `map`, `filter` | 6.01 ms | 2.35 ms | 2.6x |
+| `words.nrv` | maps and text | 4.48 ms | 2.29 ms | 2.0x |
+
+Measure it on your computer with `go test ./internal/interp -run xxx -bench Engines`.
+
+To keep the engines the same, the tests run every example, every interpreter test and 4,000 randomly written programs on both, and compare the output, the errors and where they point, the test results and the number of steps.
+
 ## Editors
 
 `editors/vscode/` is a VS Code extension with syntax highlighting, auto-indent after `:`, folding and comment toggling for `.nrv` files. See its README to install it.
@@ -304,7 +354,10 @@ Nerve is written in Go with no dependencies.
 | Parser | `internal/parser` | Recursive descent with precedence climbing, builds the syntax tree |
 | Checker | `internal/check` | Verifies `needs`, `fails`, layers, names and placement before anything runs |
 | Type checker | `internal/types` | Follows the types it can be sure of and reports mismatches; unknown never errors |
-| Interpreter | `internal/interp` | Walks the tree; services are looked up in a stack of `provide` frames |
+| Compiler | `internal/bytecode` | Turns the tree into stack-machine instructions; finds out where each variable lives |
+| VM | `internal/interp/vm.go` | Runs the instructions, with one stack for all values and one frame per call |
+| Tree-walker | `internal/interp/interp.go` | Runs the tree directly; the reference the VM is compared with |
+| Services | `internal/interp/layers.go` | The built-in layers, looked up in a stack of `provide` frames |
 | Property tests | `internal/interp/property.go` | Generators, the run loop and shrinking |
 | Formatter | `internal/format` | Rewrites code in one style, keeping comments; refuses any change to the tokens |
 | Diagnostics | `internal/diag` | Prints errors with the source line and a caret |
