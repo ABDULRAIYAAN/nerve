@@ -148,12 +148,32 @@ func cleanPath(p string) string {
 	return strings.TrimSuffix(p, "/")
 }
 
+// isFolder reports whether path is a folder: one that holds a file, or the
+// current one. MemFs keeps no list of folders.
+func (f *memFs) isFolder(path string) bool {
+	if path == "" || path == "." {
+		return true
+	}
+	for name := range f.files {
+		if strings.HasPrefix(name, path+"/") {
+			return true
+		}
+	}
+	return false
+}
+
 func (f *memFs) Call(in *Interp, m string, at token.Pos, args []Value) (Value, error) {
 	path, err := argStr("Fs."+m, at, args, 0)
 	if err != nil {
 		return nil, err
 	}
 	path = cleanPath(path)
+	switch m {
+	case "read_text", "write_text", "append_text", "delete":
+		if f.isFolder(path) { // like the real disk
+			return ioErr(at, "IoError", path+" is a folder"), nil
+		}
+	}
 	switch m {
 	case "read_text":
 		s, ok := f.files[path]
@@ -174,7 +194,7 @@ func (f *memFs) Call(in *Interp, m string, at token.Pos, args []Value) (Value, e
 		return Nil{}, nil
 	case "exists":
 		_, ok := f.files[path]
-		return ok, nil
+		return ok || f.isFolder(path), nil
 	case "delete":
 		if _, ok := f.files[path]; !ok {
 			return ioErr(at, "NotFound", path), nil

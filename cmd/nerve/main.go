@@ -174,7 +174,20 @@ func load(path string) (*loader.Project, bool) {
 	return pr, true
 }
 
+// missing says so, and returns true, if there is no file at path. That is a
+// wrong command, not a mistake in a program.
+func missing(cmd, path string) bool {
+	_, err := os.Stat(path)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "nerve %s: there is no file %s\n", cmd, path)
+	}
+	return err != nil
+}
+
 func cmdRun(path string, engine func(io.Writer) *interp.Interp) int {
+	if missing("run", path) {
+		return 2
+	}
 	pr, ok := load(path)
 	if !ok {
 		return 1
@@ -194,6 +207,9 @@ func cmdRun(path string, engine func(io.Writer) *interp.Interp) int {
 }
 
 func cmdBytecode(path string) int {
+	if missing("bytecode", path) {
+		return 2
+	}
 	pr, ok := load(path)
 	if !ok {
 		return 1
@@ -407,7 +423,7 @@ func cmdFmt(args []string) int {
 func nrvFiles(path string) ([]string, error) {
 	info, err := os.Stat(path)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("there is no file or folder %s", path)
 	}
 	if !info.IsDir() {
 		return []string{path}, nil

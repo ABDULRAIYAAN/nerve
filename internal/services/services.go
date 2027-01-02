@@ -64,7 +64,7 @@ func init() {
 			Method{Name: "read_text", Arity: 1, Fails: []string{"NotFound", "IoError"}, Doc: "read a whole file as text"},
 			Method{Name: "write_text", Arity: 2, Fails: []string{"IoError"}, Doc: "write text to a file, replacing it"},
 			Method{Name: "append_text", Arity: 2, Fails: []string{"IoError"}, Doc: "add text to the end of a file"},
-			Method{Name: "exists", Arity: 1, Doc: "true if the file exists"},
+			Method{Name: "exists", Arity: 1, Doc: "true if the file or folder exists"},
 			Method{Name: "delete", Arity: 1, Fails: []string{"NotFound", "IoError"}, Doc: "delete a file"},
 			Method{Name: "list", Arity: 1, Fails: []string{"NotFound", "IoError"}, Doc: "names of the files in a folder"},
 		),

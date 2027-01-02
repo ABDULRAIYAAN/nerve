@@ -1,6 +1,8 @@
 package interp
 
 import (
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -156,6 +158,43 @@ test "a failing assert shows both sides":
 	}
 	if !strings.Contains(res[4].Err.Error(), "2 == 3 is false") {
 		t.Errorf("got %v", res[4].Err)
+	}
+}
+
+// A fake that behaves differently from the real thing hides bugs, so the same
+// calls must go the same way in memory and on the disk.
+func TestMemFsActsLikeTheDisk(t *testing.T) {
+	calls := `
+    def name(r) -> str:
+        if is_error(r): return r.name
+        return "{r}"
+    print(name(try Fs.write_text("DIR/notes/a.txt", "one")), name(try Fs.append_text("DIR/notes/a.txt", "two")))
+    for p in ["DIR/notes/a.txt", "DIR/notes", "DIR/notes/", "DIR/none", "DIR/note", "."]:
+        print(p, Fs.exists(p), name(try Fs.read_text(p)), name(try Fs.list(p)).contains("a.txt"))
+    for p in ["DIR/notes", "DIR/none", "DIR/notes/a.txt", "DIR/notes/a.txt"]:
+        print(p, name(try Fs.delete(p)))
+    print(name(try Fs.write_text("DIR/notes", "x")), name(try Fs.append_text(".", "x")))
+`
+	// On the disk a folder stays when it is empty, so keep a file in it.
+	dir := filepath.ToSlash(t.TempDir())
+	if err := os.Mkdir(dir+"/notes", 0o755); err != nil {
+		t.Fatal(err)
+	}
+	keep := "    Fs.write_text(\"DIR/notes/keep.txt\", \"\") ?? nil"
+	outputs := map[string]string{}
+	for _, layer := range []string{"RealFs", "MemFs"} {
+		src := strings.ReplaceAll("provide "+layer+":\n"+keep+calls, "DIR", dir)
+		out, err := runSrc(t, src)
+		if err != nil {
+			t.Fatalf("%s: %v", layer, err)
+		}
+		outputs[layer] = out
+	}
+	if outputs["RealFs"] != outputs["MemFs"] {
+		t.Errorf("on the disk:\n%s\nin memory:\n%s", outputs["RealFs"], outputs["MemFs"])
+	}
+	if !strings.Contains(outputs["MemFs"], "/notes true IoError true") {
+		t.Errorf("folders are missing in:\n%s", outputs["MemFs"])
 	}
 }
 
