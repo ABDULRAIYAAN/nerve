@@ -3,7 +3,10 @@ package main
 import (
 	"os"
 	"path/filepath"
+	"regexp"
 	"testing"
+
+	"github.com/ABDULRAIYAAN/nerve/internal/version"
 )
 
 func TestExitCodes(t *testing.T) {
@@ -46,9 +49,38 @@ func TestExitCodes(t *testing.T) {
 		{2, []string{"bytecode", gone}},
 		{2, []string{"run", good, "--engine", "steam"}},
 		{2, []string{"dance"}},
+		{0, []string{"test", good, red, "-k", "t", "--seed=1", "--help"}},
+		{0, []string{"check", good, good}},
+		{0, []string{"test", good, "-k", "t", "--seed=1", "--cases", "3", "--engine=tree"}},
+		{1, []string{"test", good, red}},
+		{1, []string{"test", red, good}},
+		{1, []string{"check", good, bad}},
+		{1, []string{"fmt", "--check", good, messy}},
+		{2, []string{"check", good, gone}},
+		{2, []string{"run", good, good}},
+		{2, []string{"run", dir}},
+		{2, []string{"bytecode", dir}},
+		{2, []string{"test", good, "-k"}},
+		{2, []string{"test", good, "-k", "no such test"}},
+		{2, []string{"test", good, "--sed", "7"}},
+		{2, []string{"test", good, "--cases", "0"}},
+		{2, []string{"fmt", "--chek", messy}},
+		{2, []string{"fmt", "--check=yes", messy}},
+		{2, []string{"check", good, "--check"}},
 	} {
 		if got := run(c.args); got != c.want {
 			t.Errorf("nerve %v: exit code %d, want %d", c.args, got, c.want)
 		}
+	}
+}
+
+func TestChangelogHasThisVersion(t *testing.T) {
+	b, err := os.ReadFile("../../CHANGELOG.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := regexp.MustCompile(`(?m)^## (\S+)`).FindStringSubmatch(string(b))
+	if m == nil || m[1] != version.Version {
+		t.Errorf("CHANGELOG.md starts with %v, but this is version %s", m, version.Version)
 	}
 }

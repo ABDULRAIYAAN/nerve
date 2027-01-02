@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"flag"
 	"fmt"
+	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -18,7 +19,7 @@ import (
 
 // go test ./docs -update writes what the commands really print into the pages.
 // Read the changes before you commit them.
-var update = flag.Bool("update", false, "rewrite the outputs in docs/pages")
+var update = flag.Bool("update", false, "rewrite the outputs in docs/pages and README.md")
 
 // buildNerve builds the real command, so the docs are checked against exactly
 // what a reader runs.
@@ -45,22 +46,30 @@ func (s shell) run(stdin string, args ...string) (string, error) {
 	return out.String(), err
 }
 
-func copyFolder(t *testing.T, dir string) string {
-	to := t.TempDir()
-	entries, err := os.ReadDir(dir)
+// copyFolder copies the files in from, and in the folders in it, to another
+// folder.
+func copyFolder(t *testing.T, from, to string) {
+	t.Helper()
+	err := filepath.WalkDir(from, func(path string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		rel, err := filepath.Rel(from, path)
+		if err != nil {
+			return err
+		}
+		if d.IsDir() {
+			return os.MkdirAll(filepath.Join(to, rel), 0o755)
+		}
+		b, err := os.ReadFile(path)
+		if err != nil {
+			return err
+		}
+		return os.WriteFile(filepath.Join(to, rel), b, 0o644)
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, e := range entries {
-		b, err := os.ReadFile(filepath.Join(dir, e.Name()))
-		if err == nil {
-			err = os.WriteFile(filepath.Join(to, e.Name()), b, 0o644)
-		}
-		if err != nil {
-			t.Fatal(err)
-		}
-	}
-	return to
 }
 
 // words splits a command line, keeping "quoted words" together.
@@ -81,6 +90,28 @@ var took = regexp.MustCompile(`(?m)^(\s*PASS .* |\d+ passed.* in )\d+(\.\d+)?(µ
 
 func noTimes(out string) string { return took.ReplaceAllString(out, "${1}TIME") }
 
+// readme is the README as a page, so its samples are tested like the docs.
+func readme(t *testing.T) *Page {
+	t.Helper()
+	b, err := os.ReadFile("../README.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	p, err := parsePage("README", string(b))
+	if err != nil {
+		t.Fatalf("README.md:%v", err)
+	}
+	return p
+}
+
+// path is where the page's Markdown is, seen from this folder.
+func (p *Page) path() string {
+	if p.Name == "README" {
+		return "../README.md"
+	}
+	return "pages/" + p.Name + ".md"
+}
+
 func TestSamples(t *testing.T) {
 	bin := buildNerve(t)
 	pages, err := Load()
@@ -88,8 +119,13 @@ func TestSamples(t *testing.T) {
 		t.Fatal(err)
 	}
 	count := 0
-	for _, p := range pages {
+	for _, p := range append(pages, readme(t)) {
 		sh := shell{bin, t.TempDir()}
+		if p.Name == "README" {
+			// Its commands use the examples, and one sample is part of them.
+			copyFolder(t, "../examples", filepath.Join(sh.dir, "examples"))
+			copyFolder(t, "../examples/modules", sh.dir)
+		}
 		outputs := map[int]string{}    // for -update: by line
 		messy := map[string]bool{}     // files that a `nerve fmt` on the page tidies up
 		formatted := map[string]bool{} // the ones it has tidied up so far
@@ -99,7 +135,7 @@ func TestSamples(t *testing.T) {
 			}
 		}
 		fail := func(b Block, format string, args ...any) {
-			t.Errorf("docs/pages/%s.md:%d: %s", p.Name, b.Line, fmt.Sprintf(format, args...))
+			t.Errorf("%s:%d: %s", p.path(), b.Line, fmt.Sprintf(format, args...))
 		}
 		for i, b := range p.Blocks {
 			if b.Kind != Code {
@@ -155,7 +191,8 @@ func TestSamples(t *testing.T) {
 
 			case b.Command() != "":
 				args := words(b.Command())[1:]
-				other := shell{bin, copyFolder(t, sh.dir)}
+				other := shell{bin, t.TempDir()}
+				copyFolder(t, sh.dir, other.dir)
 				got, _ := sh.run("", args...)
 				outputs[b.Line] = got
 				if args[0] == "fmt" {
@@ -179,12 +216,17 @@ func TestSamples(t *testing.T) {
 				}
 
 			case b.Info == "sh":
-				// Installing can't be tested here, but nerve commands must exist.
+				// Installing can't be tested here, but nerve commands must
+				// work, and those with the README's examples must succeed.
 				for _, line := range strings.Split(b.Code, "\n") {
-					if w := words(line); len(w) > 1 && w[0] == "nerve" {
-						if out, _ := sh.run("", w[1:]...); strings.Contains(out, "unknown command") {
-							fail(b, "%s", out)
-						}
+					line, _, _ = strings.Cut(line, " #")
+					w := words(line)
+					if len(w) < 2 || w[0] != "nerve" {
+						continue
+					}
+					out, err := sh.run("", w[1:]...)
+					if strings.Contains(out, "unknown command") || strings.Contains(out, "there is no option") || p.Name == "README" && err != nil {
+						fail(b, "%s: %v\n%s", line, err, out)
 					}
 				}
 
@@ -248,7 +290,7 @@ func splitComment(line string) (code, comment string) {
 }
 
 func writeOutputs(t *testing.T, p *Page, outputs map[int]string) {
-	path := filepath.Join("pages", p.Name+".md")
+	path := p.path()
 	b, err := os.ReadFile(path)
 	if err != nil {
 		t.Fatal(err)

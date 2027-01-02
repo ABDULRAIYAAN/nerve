@@ -4,11 +4,15 @@ A short overview of everything you can write in Nerve. The [guide](basics.md) ex
 
 ## Lines and blocks
 
+A program is a text file in UTF-8, and its name ends in `.nrv`.
+
 One statement goes on one line. A line that ends with `:` starts a block, and everything indented below it belongs to the block. The standard is 4 spaces, and any number works if it is the same for the whole block. A tab counts as 4 spaces.
 
 A block with one short statement can stay on the same line: `if n < 0: return 0`.
 
 Inside `(...)`, `[...]` and `{...}` you can start new lines wherever you like. `#` starts a comment.
+
+Blocks and brackets can be 200 levels deep, and one expression can have 2,000 parts. Code that people write doesn't get near that.
 
 ```python lines.nrv
 prices = {

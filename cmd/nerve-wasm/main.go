@@ -12,6 +12,7 @@ import (
 	"syscall/js"
 
 	"github.com/ABDULRAIYAAN/nerve/internal/runner"
+	"github.com/ABDULRAIYAAN/nerve/internal/version"
 )
 
 func main() {
@@ -38,6 +39,6 @@ func main() {
 		})
 		return js.Global().Get("Promise").New(executor)
 	}))
-	js.Global().Set("nerveVersion", "0.1.0")
+	js.Global().Set("nerveVersion", version.Version)
 	select {}
 }

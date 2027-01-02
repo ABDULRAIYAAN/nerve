@@ -10,22 +10,27 @@ import (
 	"github.com/ABDULRAIYAAN/nerve/internal/check"
 	"github.com/ABDULRAIYAAN/nerve/internal/diag"
 	"github.com/ABDULRAIYAAN/nerve/internal/interp"
+	"github.com/ABDULRAIYAAN/nerve/internal/lexer"
 	"github.com/ABDULRAIYAAN/nerve/internal/parser"
+	"github.com/ABDULRAIYAAN/nerve/internal/token"
 	"github.com/ABDULRAIYAAN/nerve/internal/types"
+	"github.com/ABDULRAIYAAN/nerve/internal/version"
 )
 
 // repl reads Nerve code line by line and runs it. A line ending in ':' starts
-// a block; an empty line ends it. A bare expression prints its value.
+// a block; an empty line ends it. A line with an open bracket goes on until it
+// is closed. A bare expression prints its value.
 //
 // Every snippet is checked together with the code typed before it, so names
 // and functions from earlier lines are known, but only the new snippet runs.
 func repl(in io.Reader, out io.Writer, prompt bool) {
 	sc := bufio.NewScanner(in)
+	sc.Buffer(nil, 64<<20) // a pasted line can be long
 	vm := interp.NewVM(out)
 	vm.ProvideReal()
 	history := ""
 	if prompt {
-		fmt.Fprintf(out, "Nerve %s. Type code to run it, :help for help, :quit to leave.\n", version)
+		fmt.Fprintf(out, "Nerve %s. Type code to run it, :help for help, :quit to leave.\n", version.Version)
 	}
 	for {
 		if prompt {
@@ -56,23 +61,47 @@ func repl(in io.Reader, out io.Writer, prompt bool) {
 			continue
 		}
 		snippet := line + "\n"
-		if strings.HasSuffix(strings.TrimSpace(line), ":") {
-			for {
-				if prompt {
-					fmt.Fprint(out, "... ")
-				}
-				if !sc.Scan() {
-					break
-				}
-				next := sc.Text()
-				if strings.TrimSpace(next) == "" {
-					break
-				}
-				snippet += next + "\n"
+		for open, block := unfinished(snippet); open || block; {
+			if prompt {
+				fmt.Fprint(out, "... ")
 			}
+			if !sc.Scan() {
+				break
+			}
+			next := sc.Text()
+			if strings.TrimSpace(next) == "" {
+				break // an empty line always ends it
+			}
+			snippet += next + "\n"
+			var starts bool
+			open, starts = unfinished(snippet)
+			block = block || starts
 		}
 		history = runSnippet(vm, history, snippet, out)
 	}
+}
+
+// unfinished reports whether the code typed so far has a bracket that is still
+// open, or ends with the first line of a block.
+func unfinished(src string) (open, block bool) {
+	toks, err := lexer.Lex(src)
+	if err != nil {
+		return false, false
+	}
+	depth := 0
+	last := token.Newline
+	for _, t := range toks {
+		switch t.Kind {
+		case token.LParen, token.LBracket, token.LBrace:
+			depth++
+		case token.RParen, token.RBracket, token.RBrace:
+			depth--
+		case token.Newline, token.Indent, token.Dedent, token.EOF:
+			continue
+		}
+		last = t.Kind
+	}
+	return depth > 0, depth <= 0 && last == token.Colon
 }
 
 // runSnippet checks and runs one snippet, and returns the new history.

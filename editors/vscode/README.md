@@ -7,7 +7,7 @@ Syntax highlighting, auto-indent after `:`, bracket matching, folding and
 
 ```sh
 cd editors/vscode
-npx @vscode/vsce package          # makes nerve-lang-0.1.0.vsix
+npx @vscode/vsce package --skip-license  # makes nerve-lang-0.1.0.vsix
 code --install-extension nerve-lang-0.1.0.vsix
 ```
 

@@ -223,6 +223,21 @@ func TestLinks(t *testing.T) {
 	}
 }
 
+func TestReadmeLinks(t *testing.T) {
+	for _, b := range readme(t).Blocks {
+		for _, text := range append([]string{b.Text}, b.Items...) {
+			for _, s := range inline(strings.ReplaceAll(text, "**", "")) {
+				if s.kind != 'a' || strings.Contains(s.href, "://") {
+					continue
+				}
+				if _, err := os.Stat(filepath.Join("..", s.href)); err != nil {
+					t.Errorf("README.md:%d: %v", b.Line, err)
+				}
+			}
+		}
+	}
+}
+
 func TestBuild(t *testing.T) {
 	dir := t.TempDir()
 	if err := Build(dir, "../"); err != nil {
@@ -270,7 +285,7 @@ func TestBuild(t *testing.T) {
 func TestStyle(t *testing.T) {
 	sources, _ := filepath.Glob("pages/*.md")
 	assets, _ := filepath.Glob("assets/*.[hcj]*")
-	for _, path := range append(sources, assets...) {
+	for _, path := range append(append(sources, assets...), "../README.md", "../CHANGELOG.md") {
 		b, err := os.ReadFile(path)
 		if err != nil {
 			t.Fatal(err)

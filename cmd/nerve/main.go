@@ -8,11 +8,13 @@
 package main
 
 import (
+	"errors"
 	"fmt"
 	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -26,18 +28,17 @@ import (
 	"github.com/ABDULRAIYAAN/nerve/internal/interp"
 	"github.com/ABDULRAIYAAN/nerve/internal/loader"
 	"github.com/ABDULRAIYAAN/nerve/internal/types"
+	"github.com/ABDULRAIYAAN/nerve/internal/version"
 )
-
-const version = "0.1.0"
 
 const usage = `Nerve %s: a language where every function says what it touches.
 
 Usage:
   nerve run <file.nrv>              check a program, then run it
-  nerve test [file or folder] [-k name] [--seed n] [--cases n]
+  nerve test [files or folders] [-k name] [--seed n] [--cases n]
                                     run test blocks (default: this folder)
-  nerve check [file or folder]      find mistakes without running anything
-  nerve fmt [--check] [file or folder]
+  nerve check [files or folders]    find mistakes without running anything
+  nerve fmt [--check] [files or folders]
                                     rewrite files in the standard style (--check: only list them)
   nerve bytecode <file.nrv>         show the instructions a program compiles to
   nerve                             start the interactive prompt (also: nerve repl)
@@ -62,80 +63,118 @@ func run(args []string) int {
 			repl(os.Stdin, os.Stdout, true)
 			return 0
 		}
-		fmt.Printf(usage, version)
+		fmt.Printf(usage, version.Version)
 		return 0
 	}
-	engine, args, err := takeEngine(args)
-	if err != nil {
-		fmt.Fprintln(os.Stderr, "nerve:", err)
+	cmd, rest := args[0], args[1:]
+	if strings.HasSuffix(cmd, ".nrv") {
+		cmd, rest = "run", args // nerve file.nrv is short for nerve run file.nrv
+	}
+	switch cmd {
+	case "version", "--version", "-v":
+		fmt.Println("nerve", version.Version)
+		return 0
+	case "help", "--help", "-h":
+		fmt.Printf(usage, version.Version)
+		return 0
+	}
+	takes, ok := commands[cmd]
+	if !ok {
+		fmt.Fprintf(os.Stderr, "nerve: unknown command %q\n\n", cmd)
+		fmt.Printf(usage, version.Version)
 		return 2
 	}
-	switch args[0] {
+	paths, opts, err := options(rest, takes)
+	if err == errHelp {
+		fmt.Printf(usage, version.Version)
+		return 0
+	}
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "nerve %s: %v\n", cmd, err)
+		return 2
+	}
+	engine, ok := engines[opts["--engine"]]
+	if !ok {
+		fmt.Fprintf(os.Stderr, "nerve %s: --engine needs vm or tree, not %q\n", cmd, opts["--engine"])
+		return 2
+	}
+	switch cmd {
 	case "repl":
 		repl(os.Stdin, os.Stdout, stdinIsTerminal())
 		return 0
-	case "run":
-		if len(args) < 2 {
-			fmt.Fprintln(os.Stderr, "nerve run: which file? e.g. nerve run hello.nrv")
+	case "run", "bytecode":
+		if !oneFile(cmd, paths) {
 			return 2
 		}
-		return cmdRun(args[1], engine)
-	case "test":
-		return cmdTest(args[1:], engine)
+		if cmd == "run" {
+			return cmdRun(paths[0], engine)
+		}
+		return cmdBytecode(paths[0])
+	}
+	files, err := nrvFiles(paths)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "nerve %s: %v\n", cmd, err)
+		return 2
+	}
+	switch cmd {
 	case "check":
-		path := "."
-		if len(args) > 1 {
-			path = args[1]
-		}
-		return cmdCheck(path)
+		return cmdCheck(files)
 	case "fmt":
-		return cmdFmt(args[1:])
-	case "bytecode":
-		if len(args) < 2 {
-			fmt.Fprintln(os.Stderr, "nerve bytecode: which file? e.g. nerve bytecode hello.nrv")
-			return 2
-		}
-		return cmdBytecode(args[1])
-	case "version", "--version", "-v":
-		fmt.Println("nerve", version)
-		return 0
-	case "help", "--help", "-h":
-		fmt.Printf(usage, version)
-		return 0
+		_, checkOnly := opts["--check"]
+		return cmdFmt(files, checkOnly)
 	}
-	if strings.HasSuffix(args[0], ".nrv") {
-		return cmdRun(args[0], engine)
-	}
-	fmt.Fprintf(os.Stderr, "nerve: unknown command %q\n\n", args[0])
-	fmt.Printf(usage, version)
-	return 2
+	return cmdTest(files, opts, engine)
 }
 
-// takeEngine finds `--engine name` in the arguments and returns a function
-// that makes an interpreter of that kind, and the arguments without it.
-func takeEngine(args []string) (func(io.Writer) *interp.Interp, []string, error) {
-	engine := interp.NewVM
-	rest := []string{args[0]}
-	for i := 1; i < len(args); i++ {
-		if args[i] != "--engine" || (args[0] != "run" && args[0] != "test" && !strings.HasSuffix(args[0], ".nrv")) {
-			rest = append(rest, args[i])
+// commands lists the options of each command, and whether a value follows.
+var commands = map[string]map[string]bool{
+	"run":      {"--engine": true},
+	"test":     {"-k": true, "--seed": true, "--cases": true, "--engine": true},
+	"check":    {},
+	"fmt":      {"--check": false},
+	"bytecode": {},
+	"repl":     {},
+}
+
+var engines = map[string]func(io.Writer) *interp.Interp{"": interp.NewVM, "vm": interp.NewVM, "tree": interp.New}
+
+var errHelp = errors.New("help")
+
+// options splits what follows a command into paths and options. A value can
+// be the next argument or come after a =, as in --seed=7.
+func options(args []string, takes map[string]bool) (paths []string, opts map[string]string, err error) {
+	opts = map[string]string{}
+	for i := 0; i < len(args); i++ {
+		if !strings.HasPrefix(args[i], "-") {
+			paths = append(paths, args[i])
 			continue
 		}
-		i++
-		name := ""
-		if i < len(args) {
-			name = args[i]
+		name, value, hasValue := strings.Cut(args[i], "=")
+		if name == "--help" || name == "-h" {
+			return nil, nil, errHelp
 		}
-		switch name {
-		case "vm":
-			engine = interp.NewVM
-		case "tree":
-			engine = interp.New
-		default:
-			return nil, nil, fmt.Errorf("--engine needs vm or tree, not %q", name)
+		needsValue, ok := takes[name]
+		switch {
+		case !ok && len(takes) == 0:
+			return nil, nil, fmt.Errorf("there is no option %s, this command has none", name)
+		case !ok:
+			var names []string
+			for n := range takes {
+				names = append(names, n)
+			}
+			sort.Strings(names)
+			return nil, nil, fmt.Errorf("there is no option %s. This command has: %s", name, strings.Join(names, ", "))
+		case !needsValue && hasValue:
+			return nil, nil, fmt.Errorf("%s doesn't take a value", name)
+		case needsValue && !hasValue:
+			if i++; i == len(args) {
+				return nil, nil, fmt.Errorf("%s needs a value after it", name)
+			}
+			value = args[i]
 		}
+		opts[name] = value
 	}
-	return engine, rest, nil
+	return paths, opts, nil
 }
 
 // load reads a file and everything it imports, checks them all and prints
@@ -174,20 +213,29 @@ func load(path string) (*loader.Project, bool) {
 	return pr, true
 }
 
-// missing says so, and returns true, if there is no file at path. That is a
-// wrong command, not a mistake in a program.
-func missing(cmd, path string) bool {
-	_, err := os.Stat(path)
-	if err != nil {
-		fmt.Fprintf(os.Stderr, "nerve %s: there is no file %s\n", cmd, path)
+// oneFile reports whether paths is one file that exists, and explains it if
+// not. That is a wrong command, not a mistake in a program.
+func oneFile(cmd string, paths []string) bool {
+	problem := ""
+	switch {
+	case len(paths) == 0:
+		problem = fmt.Sprintf("which file? e.g. nerve %s hello.nrv", cmd)
+	case len(paths) > 1:
+		problem = fmt.Sprintf("this takes one file, not %d", len(paths))
+	default:
+		if info, err := os.Stat(paths[0]); err != nil {
+			problem = "there is no file " + paths[0]
+		} else if info.IsDir() {
+			problem = paths[0] + " is a folder, and this takes one file"
+		}
 	}
-	return err != nil
+	if problem != "" {
+		fmt.Fprintf(os.Stderr, "nerve %s: %s\n", cmd, problem)
+	}
+	return problem == ""
 }
 
 func cmdRun(path string, engine func(io.Writer) *interp.Interp) int {
-	if missing("run", path) {
-		return 2
-	}
 	pr, ok := load(path)
 	if !ok {
 		return 1
@@ -207,9 +255,6 @@ func cmdRun(path string, engine func(io.Writer) *interp.Interp) int {
 }
 
 func cmdBytecode(path string) int {
-	if missing("bytecode", path) {
-		return 2
-	}
 	pr, ok := load(path)
 	if !ok {
 		return 1
@@ -218,11 +263,10 @@ func cmdBytecode(path string) int {
 	return 0
 }
 
-func cmdCheck(path string) int {
-	files, err := nrvFiles(path)
-	if err != nil {
-		fmt.Fprintln(os.Stderr, "nerve check:", err)
-		return 2
+func cmdCheck(files []string) int {
+	if len(files) == 0 {
+		fmt.Println("no .nrv files found")
+		return 0
 	}
 	bad := 0
 	for _, f := range files {
@@ -237,38 +281,21 @@ func cmdCheck(path string) int {
 	return 0
 }
 
-func cmdTest(args []string, engine func(io.Writer) *interp.Interp) int {
-	path, filter := ".", ""
+func cmdTest(files []string, opts map[string]string, engine func(io.Writer) *interp.Interp) int {
+	filter := opts["-k"]
 	seed, cases := time.Now().UnixNano()%1_000_000, 0
-	for i := 0; i < len(args); i++ {
-		switch {
-		case args[i] == "-k" && i+1 < len(args):
-			filter = args[i+1]
-			i++
-		case args[i] == "--seed" && i+1 < len(args):
-			n, err := strconv.ParseInt(args[i+1], 10, 64)
-			if err != nil {
-				fmt.Fprintln(os.Stderr, "nerve test: --seed needs a number")
-				return 2
-			}
-			seed = n
-			i++
-		case args[i] == "--cases" && i+1 < len(args):
-			n, err := strconv.Atoi(args[i+1])
-			if err != nil || n < 1 {
-				fmt.Fprintln(os.Stderr, "nerve test: --cases needs a positive number")
-				return 2
-			}
-			cases = n
-			i++
-		default:
-			path = args[i]
+	var err error
+	if v, ok := opts["--seed"]; ok {
+		if seed, err = strconv.ParseInt(v, 10, 64); err != nil {
+			fmt.Fprintf(os.Stderr, "nerve test: --seed needs a whole number, not %q\n", v)
+			return 2
 		}
 	}
-	files, err := nrvFiles(path)
-	if err != nil {
-		fmt.Fprintln(os.Stderr, "nerve test:", err)
-		return 2
+	if v, ok := opts["--cases"]; ok {
+		if cases, err = strconv.Atoi(v); err != nil || cases < 1 {
+			fmt.Fprintf(os.Stderr, "nerve test: --cases needs a whole number above 0, not %q\n", v)
+			return 2
+		}
 	}
 	start := time.Now()
 	passed, failed, broken := 0, 0, 0
@@ -348,6 +375,10 @@ func cmdTest(args []string, engine func(io.Writer) *interp.Interp) int {
 	}
 	summary += " " + paint("2", "in "+fmtDur(time.Since(start)))
 	if passed+failed+broken == 0 {
+		if filter != "" {
+			fmt.Fprintf(os.Stderr, "nerve test: no test has %q in its name\n", filter)
+			return 2
+		}
 		fmt.Println("no tests found")
 		return 0
 	}
@@ -370,20 +401,7 @@ func printTurns(turns []interp.Turn) {
 	}
 }
 
-func cmdFmt(args []string) int {
-	path, checkOnly := ".", false
-	for _, a := range args {
-		if a == "--check" {
-			checkOnly = true
-		} else {
-			path = a
-		}
-	}
-	files, err := nrvFiles(path)
-	if err != nil {
-		fmt.Fprintln(os.Stderr, "nerve fmt:", err)
-		return 2
-	}
+func cmdFmt(files []string, checkOnly bool) int {
 	changed, failed := 0, 0
 	for _, f := range files {
 		b, err := os.ReadFile(f)
@@ -420,29 +438,41 @@ func cmdFmt(args []string) int {
 	return 0
 }
 
-func nrvFiles(path string) ([]string, error) {
-	info, err := os.Stat(path)
-	if err != nil {
-		return nil, fmt.Errorf("there is no file or folder %s", path)
-	}
-	if !info.IsDir() {
-		return []string{path}, nil
+// nrvFiles lists the files to work on: the given ones, and every .nrv file in
+// the given folders. Without paths that is the current folder.
+func nrvFiles(paths []string) ([]string, error) {
+	if len(paths) == 0 {
+		paths = []string{"."}
 	}
 	var files []string
-	err = filepath.WalkDir(path, func(p string, d fs.DirEntry, err error) error {
+	for _, path := range paths {
+		info, err := os.Stat(path)
 		if err != nil {
-			return err
+			return nil, fmt.Errorf("there is no file or folder %s", path)
 		}
-		if d.IsDir() && p != path && (strings.HasPrefix(d.Name(), ".") || d.Name() == "node_modules") {
-			return filepath.SkipDir
+		if !info.IsDir() {
+			files = append(files, filepath.Clean(path))
+			continue
 		}
-		if !d.IsDir() && strings.HasSuffix(p, ".nrv") {
-			files = append(files, p)
+		err = filepath.WalkDir(path, func(p string, d fs.DirEntry, err error) error {
+			if err != nil {
+				return err
+			}
+			if d.IsDir() && p != path && (strings.HasPrefix(d.Name(), ".") || d.Name() == "node_modules") {
+				return filepath.SkipDir
+			}
+			if !d.IsDir() && strings.HasSuffix(p, ".nrv") {
+				files = append(files, p)
+			}
+			return nil
+		})
+		if err != nil {
+			return nil, err
 		}
-		return nil
-	})
+	}
+	// A file can be listed and be in a listed folder too.
 	sort.Strings(files)
-	return files, err
+	return slices.Compact(files), nil
 }
 
 func printErr(path, src string, err error) {

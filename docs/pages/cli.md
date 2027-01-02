@@ -50,7 +50,9 @@ print(half(7))
 
 ## nerve test
 
-`nerve test` runs the [tests](tests.md) in all `.nrv` files in the current folder and the folders in it. Give it a file or a folder to run only those.
+`nerve test` runs the [tests](tests.md) in all `.nrv` files in the current folder and the folders in it. Give it files or folders to run only those.
+
+The code around the tests runs first, with the real services, so that the tests can use what it defines. Only the tests themselves start without any.
 
 ```text nerve test add.nrv
 add.nrv
@@ -61,7 +63,7 @@ add.nrv
 
 | Option | Does |
 |---|---|
-| `-k name` | runs only the tests with `name` in their name |
+| `-k name` | runs only the tests with `name` in their name. If there are none, that is an error |
 | `--seed 7` | uses the same made-up inputs, and the same orders of branches, in every run |
 | `--cases 500` | tries 500 inputs or orders for each test, not 100 |
 | `--engine tree` | runs without compiling, as in `nerve run` |
@@ -74,7 +76,7 @@ add.nrv
 
 ## nerve check
 
-`nerve check` looks for mistakes in all files of a folder, or in one file, and runs nothing. It finds:
+`nerve check` looks for mistakes in the files and folders you give it, or in the current folder, and runs nothing. It finds:
 
 - services that are used but not listed in `needs`, or not provided
 - errors that nobody handles, or that are missing in `fails`
@@ -90,7 +92,7 @@ ok 1 file, no problems
 
 ## nerve fmt
 
-`nerve fmt` rewrites files in one standard style: 4 spaces for a block, spaces around operators, no more than two empty lines. Comments stay, and the meaning never changes.
+`nerve fmt` rewrites files and folders in one standard style: 4 spaces for a block, spaces around operators, no more than two empty lines. Comments stay, and the meaning never changes.
 
 `--check` lists the files that aren't in the standard style, and leaves them as they are:
 
@@ -144,7 +146,7 @@ Starts the prompt, where you can try things out. `nerve` alone does the same. [T
 ## nerve version
 
 ```text nerve version
-nerve 0.1.0
+nerve 1.0.0
 ```
 
 `nerve help` prints a short list of all commands.
@@ -157,4 +159,4 @@ Scripts can look at the exit code of `nerve`:
 |---|---|
 | 0 | all went well |
 | 1 | there was a mistake in the program, a failed test, or a file that `nerve fmt --check` would change |
-| 2 | the command itself was wrong, for example a file that doesn't exist |
+| 2 | the command itself was wrong, for example a file or an option that doesn't exist |

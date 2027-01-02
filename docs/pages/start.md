@@ -23,7 +23,7 @@ go build -o nerve ./cmd/nerve
 Check that it works:
 
 ```text nerve version
-nerve 0.1.0
+nerve 1.0.0
 ```
 
 ## Your first program
