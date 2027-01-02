@@ -1,6 +1,7 @@
 package runner
 
 import (
+	"os"
 	"strings"
 	"testing"
 )
@@ -89,5 +90,23 @@ func TestFormatMode(t *testing.T) {
 	}
 	if r := Run("if x\n", "fmt", 1); r.OK {
 		t.Errorf("broken code should not format: %+v", r)
+	}
+}
+
+func TestTestsUseTheSandboxToo(t *testing.T) {
+	home, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chdir(t.TempDir()); err != nil {
+		t.Fatal(err)
+	}
+	defer os.Chdir(home)
+	src := "Fs.write_text(\"a.txt\", \"hi\") ?? nil\nassert Fs.exists(\"a.txt\")\ntest \"t\":\n    assert true\n"
+	if r := Run(src, "test", 1); !r.OK {
+		t.Errorf("got %q", r.Output)
+	}
+	if _, err := os.Stat("a.txt"); err == nil {
+		t.Error("the playground wrote to the real disk")
 	}
 }

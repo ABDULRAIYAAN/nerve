@@ -188,13 +188,38 @@ func aType(v Value) string {
 }
 
 // Show turns a value into text for print and string interpolation.
-func Show(v Value) string { return show(v, false, 0) }
+func Show(v Value) string { return show(v, false, nil) }
 
 // Repr is like Show but puts quotes around strings.
-func Repr(v Value) string { return show(v, true, 0) }
+func Repr(v Value) string { return show(v, true, nil) }
 
-func show(v Value, quote bool, depth int) string {
-	if depth > 20 {
+// inside is a list, map or struct being shown, and the one around it.
+type inside struct {
+	v     Value
+	outer *inside
+	depth int
+}
+
+func (in *inside) enter(v Value) *inside {
+	if in == nil {
+		return &inside{v: v, depth: 1}
+	}
+	return &inside{v: v, outer: in, depth: in.depth + 1}
+}
+
+func (in *inside) has(v Value) bool {
+	for ; in != nil; in = in.outer {
+		if in.v == v {
+			return true
+		}
+	}
+	return false
+}
+
+// show writes a value that is inside other ones. A list can contain itself,
+// so a value that is already being shown becomes "...".
+func show(v Value, quote bool, outer *inside) string {
+	if outer != nil && outer.depth > 20 {
 		return "..."
 	}
 	switch x := v.(type) {
@@ -224,15 +249,21 @@ func show(v Value, quote bool, depth int) string {
 	case Nil, nil:
 		return "nil"
 	case *List:
-		parts := make([]string, len(x.Items))
+		if outer.has(x) {
+			return "[...]"
+		}
+		in, parts := outer.enter(x), make([]string, len(x.Items))
 		for i, it := range x.Items {
-			parts[i] = show(it, true, depth+1)
+			parts[i] = show(it, true, in)
 		}
 		return "[" + strings.Join(parts, ", ") + "]"
 	case *Map:
-		parts := make([]string, len(x.keys))
+		if outer.has(x) {
+			return "{...}"
+		}
+		in, parts := outer.enter(x), make([]string, len(x.keys))
 		for i, k := range x.keys {
-			parts[i] = show(k, true, depth+1) + ": " + show(x.vals[i], true, depth+1)
+			parts[i] = show(k, true, in) + ": " + show(x.vals[i], true, in)
 		}
 		return "{" + strings.Join(parts, ", ") + "}"
 	case *Function:
@@ -258,9 +289,12 @@ func show(v Value, quote bool, depth int) string {
 	case *StructType:
 		return "<struct " + x.Decl.Name + ">"
 	case *StructVal:
-		parts := make([]string, len(x.Vals))
+		if outer.has(x) {
+			return x.Type.Decl.Name + "(...)"
+		}
+		in, parts := outer.enter(x), make([]string, len(x.Vals))
 		for i, f := range x.Type.Decl.Fields {
-			parts[i] = f.Name + "=" + show(x.Vals[i], true, depth+1)
+			parts[i] = f.Name + "=" + show(x.Vals[i], true, in)
 		}
 		return x.Type.Decl.Name + "(" + strings.Join(parts, ", ") + ")"
 	}
@@ -269,6 +303,47 @@ func show(v Value, quote bool, depth int) string {
 
 // Equal compares two values deeply. Ints and floats compare by value.
 func Equal(a, b Value) bool {
+	switch a.(type) {
+	case *List, *Map, *StructVal:
+		return equalDeep(a, b)
+	}
+	return equalOutside(a, b, nil)
+}
+
+func equalDeep(a, b Value) bool {
+	// Pairs of lists, maps and structs wait in a list instead of using a call
+	// for each level, so very deep values can't use up Go's stack.
+	var todo []pair
+	if !equalOutside(a, b, &todo) {
+		return false
+	}
+	var seen map[pair]bool
+	for n := 0; len(todo) > 0; n++ {
+		p := todo[len(todo)-1]
+		todo = todo[:len(todo)-1]
+		// A list can contain itself, and then the same pair comes back for
+		// ever. Most values are small, so only start looking after a while.
+		if n > 1000 {
+			if seen == nil {
+				seen = map[pair]bool{}
+			}
+			if seen[p] {
+				continue
+			}
+			seen[p] = true
+		}
+		if !equalItems(p, &todo) {
+			return false
+		}
+	}
+	return true
+}
+
+type pair struct{ a, b Value }
+
+// equalOutside compares plain values completely, and lists, maps and structs
+// only by type and size. Their items are left for later in todo.
+func equalOutside(a, b Value, todo *[]pair) bool {
 	switch x := a.(type) {
 	case int64:
 		switch y := b.(type) {
@@ -299,44 +374,55 @@ func Equal(a, b Value) bool {
 		}
 		return false
 	case *List:
-		y, ok := b.(*List)
-		if !ok || len(x.Items) != len(y.Items) {
+		if y, ok := b.(*List); !ok || len(x.Items) != len(y.Items) {
 			return false
 		}
-		for i := range x.Items {
-			if !Equal(x.Items[i], y.Items[i]) {
-				return false
-			}
-		}
-		return true
 	case *Map:
-		y, ok := b.(*Map)
-		if !ok || x.Len() != y.Len() {
+		if y, ok := b.(*Map); !ok || x.Len() != y.Len() {
 			return false
 		}
-		for i, k := range x.keys {
-			v, ok := y.Get(k)
-			if !ok || !Equal(x.vals[i], v) {
-				return false
-			}
+	case *StructVal:
+		if y, ok := b.(*StructVal); !ok || x.Type != y.Type {
+			return false
 		}
-		return true
 	case *ErrorValue:
 		y, ok := b.(*ErrorValue)
 		return ok && x.Name == y.Name && x.Msg == y.Msg
-	case *StructVal:
-		y, ok := b.(*StructVal)
-		if !ok || x.Type != y.Type {
-			return false
-		}
-		for i := range x.Vals {
-			if !Equal(x.Vals[i], y.Vals[i]) {
+	default:
+		return a == b
+	}
+	*todo = append(*todo, pair{a, b})
+	return true
+}
+
+// equalItems compares what is in two lists, maps or structs of the same type
+// and size.
+func equalItems(p pair, todo *[]pair) bool {
+	switch x := p.a.(type) {
+	case *List:
+		y := p.b.(*List)
+		for i := range x.Items {
+			if !equalOutside(x.Items[i], y.Items[i], todo) {
 				return false
 			}
 		}
-		return true
+	case *Map:
+		y := p.b.(*Map)
+		for i, k := range x.keys {
+			v, ok := y.Get(k)
+			if !ok || !equalOutside(x.vals[i], v, todo) {
+				return false
+			}
+		}
+	case *StructVal:
+		y := p.b.(*StructVal)
+		for i := range x.Vals {
+			if !equalOutside(x.Vals[i], y.Vals[i], todo) {
+				return false
+			}
+		}
 	}
-	return a == b
+	return true
 }
 
 // hashable reports whether v can be a map key.
@@ -360,7 +446,16 @@ func normKey(v Value) Value {
 }
 
 // compare orders two values of the same kind; ok is false when they can't be ordered.
-func compare(a, b Value) (int, bool) {
+func compare(a, b Value) (int, bool) { return compareAt(a, b, 0) }
+
+// maxCompare is how deep lists in lists can be ordered. A list that contains
+// itself has no end.
+const maxCompare = 10_000
+
+func compareAt(a, b Value, depth int) (int, bool) {
+	if depth > maxCompare {
+		return 0, false
+	}
 	switch x := a.(type) {
 	case int64:
 		switch y := b.(type) {
@@ -387,7 +482,7 @@ func compare(a, b Value) (int, bool) {
 	case *List:
 		if y, ok := b.(*List); ok {
 			for i := 0; i < len(x.Items) && i < len(y.Items); i++ {
-				c, ok := compare(x.Items[i], y.Items[i])
+				c, ok := compareAt(x.Items[i], y.Items[i], depth+1)
 				if !ok {
 					return 0, false
 				}

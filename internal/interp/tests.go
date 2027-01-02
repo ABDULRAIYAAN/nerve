@@ -23,7 +23,8 @@ type TestResult struct {
 }
 
 // RunTests runs the file's top-level code (so its functions exist), then runs
-// every test block whose name contains filter.
+// every test block whose name contains filter. The top-level code gets the
+// services that were provided before, or else the real ones, as in a run.
 //
 // Tests start with no services provided. A test that touches Fs, Clock,
 // Random or Env must say which layer to use with `provide`, so tests never
@@ -33,7 +34,9 @@ func (in *Interp) RunTests(prog *ast.Program, filter string) ([]TestResult, erro
 	// its print output out of the test report.
 	out := in.Out
 	in.Out = io.Discard
-	in.ProvideReal()
+	if in.providers == nil {
+		in.ProvideReal()
+	}
 	err := in.Run(prog)
 	in.Out = out
 	if err != nil {

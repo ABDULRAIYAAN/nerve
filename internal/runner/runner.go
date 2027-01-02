@@ -59,6 +59,7 @@ func Run(src, mode string, seed int64) Result {
 	}
 	in := interp.NewVM(&out)
 	in.MaxSteps, in.MaxNesting = MaxSteps, MaxNesting
+	in.ProvideSandbox()
 	switch mode {
 	case "check":
 		return Result{Output: "no problems found\n", OK: true}
@@ -66,7 +67,6 @@ func Run(src, mode string, seed int64) Result {
 		in.Seed = seed
 		return runTests(in, prog, src, file, &out)
 	}
-	in.ProvideSandbox()
 	if err := in.Run(prog); err != nil {
 		if a, ok := err.(*interp.AssertError); ok {
 			err = diag.New("assertion failed", a.At, "%s", a.Msg)
