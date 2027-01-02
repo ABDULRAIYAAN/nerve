@@ -17,6 +17,8 @@ test "reads the page size from a file":
 
 `provide MemFs:` gives the test an empty in-memory file system, so it never touches your real disk.
 
+**[Read the docs](docs/pages/index.md)**: a guide from your first program to race and parallel, and a page for every built-in function, method and service.
+
 ## Why
 
 In most languages any function can quietly read files, call the network or check the time. That makes code hard to test and hard to trust, especially code written fast or written by an AI. Nerve makes those effects visible:
@@ -232,6 +234,7 @@ def withdraw_twice(balance: int, amount: int) -> int fails TooMuch, BadAmount:
     return withdraw(after, amount)?
 
 print(withdraw(100, 300) ?? 0)           # ?? uses a fallback: prints 0
+print(withdraw(5, 9) ?? withdraw(9, 5) ?? 0)   # fallbacks can fail too: prints 4
 
 r = try withdraw(10, 50)                 # try hands you the error to look at
 if is_error(r):
@@ -415,9 +418,15 @@ To keep the engines the same, the tests run every example, every interpreter tes
 
 `editors/vscode/` is a VS Code extension with syntax highlighting, auto-indent after `:`, folding and comment toggling for `.nrv` files. See its README to install it.
 
+## Documentation
+
+The pages in `docs/pages/` are Markdown, so you can [read them on GitHub](docs/pages/index.md). `go run ./docs/gen` turns them into a website in `docs/dist/`, with a search box, that works without a server: open `docs/dist/index.html`.
+
+Every program in the docs is run by the tests, on both engines, and what it prints is compared with the page. The tests also fail when a built-in, method, service, layer, keyword or command isn't documented. After a change that prints something else, `go test ./docs -update` writes the new outputs into the pages.
+
 ## Playground
 
-`playground/` holds a browser version of Nerve, compiled to WebAssembly, with every example built in. Build it with `go run ./playground/gen` and serve `playground/dist/`. In the playground the file system is in memory and endless loops are stopped, so nothing touches the visitor's computer.
+`playground/` holds a browser version of Nerve, compiled to WebAssembly, with every example built in. Build it with `go run ./playground/gen` and serve `playground/dist/`. The docs are built into `playground/dist/docs/`, and programs in them that fit in one file have a link that opens them in the playground. In the playground the file system is in memory and endless loops are stopped, so nothing touches the visitor's computer.
 
 ## How it works
 
@@ -439,6 +448,7 @@ Nerve is written in Go with no dependencies.
 | Formatter | `internal/format` | Rewrites code in one style, keeping comments; refuses any change to the tokens |
 | Diagnostics | `internal/diag` | Prints errors with the source line and a caret |
 | Playground | `cmd/nerve-wasm`, `playground/` | WebAssembly build and the browser page |
+| Docs | `docs` | Turns the pages into a website, colours the samples with Nerve's own lexer, and tests them |
 
 ## Status
 
