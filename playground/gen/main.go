@@ -3,7 +3,8 @@
 //	go run ./playground/gen
 //
 // It compiles Nerve to WebAssembly, copies Go's wasm_exec.js, and writes
-// index.html with every program in examples/ built in.
+// index.html with every program in examples/ built in. The documentation goes
+// into playground/dist/docs, so one folder holds the whole site.
 package main
 
 import (
@@ -14,6 +15,8 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+
+	"github.com/ABDULRAIYAAN/nerve/docs"
 )
 
 func main() {
@@ -77,6 +80,9 @@ func build() error {
 	if err := os.WriteFile(filepath.Join(dist, "index.html"), []byte(out), 0o644); err != nil {
 		return err
 	}
-	fmt.Printf("playground built in %s (%d examples)\n", dist, len(examples))
+	if err := docs.Build(filepath.Join(dist, "docs"), "../"); err != nil {
+		return err
+	}
+	fmt.Printf("playground built in %s (%d examples), docs in %s\n", dist, len(examples), filepath.Join(dist, "docs"))
 	return nil
 }

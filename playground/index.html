@@ -45,6 +45,7 @@
   .brand h1 { margin: 0; font-size: 22px; font-weight: 700; letter-spacing: -0.02em; }
   .tagline { color: var(--muted); font-size: 14px; flex: 1 1 260px; }
   .tagline b { color: var(--ink); font-weight: 500; }
+  .links { display: flex; gap: 18px; }
   .links a { color: var(--muted); font-size: 14px; text-decoration: none; border-bottom: 1px solid var(--line); padding-bottom: 1px; }
   .links a:hover { color: var(--accent); border-color: var(--accent); }
 
@@ -139,7 +140,7 @@
     <h1>nerve</h1>
   </div>
   <div class="tagline">A small language where <b>every function says what it touches</b>. Runs here in your browser.</div>
-  <nav class="links"><a href="https://github.com/ABDULRAIYAAN/nerve" target="_blank" rel="noopener">source on GitHub</a></nav>
+  <nav class="links"><a href="docs/index.html">docs</a> <a href="https://github.com/ABDULRAIYAAN/nerve" target="_blank" rel="noopener">source on GitHub</a></nav>
 </header>
 
 <div class="toolbar">
@@ -314,7 +315,29 @@ function load(name) {
   $("codewrap").scrollTop = 0;
 }
 select.addEventListener("change", () => load(select.value));
-load(names[0] || "");
+
+// The docs link here with a program in the address: #code= and the text in
+// URL-safe base64. It is only shown; running it takes a click.
+const linked = document.createElement("option");
+linked.textContent = "from the docs";
+linked.disabled = linked.hidden = true;
+select.appendChild(linked);
+function loadLink() {
+  const code = location.hash.match(/^#code=([\w-]+)$/);
+  if (!code) return false;
+  try {
+    const bytes = Uint8Array.from(atob(code[1].replace(/-/g, "+").replace(/_/g, "/")), (c) => c.charCodeAt(0));
+    src.value = new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+  } catch {
+    return false;
+  }
+  linked.selected = true;
+  refresh();
+  $("codewrap").scrollTop = 0;
+  return true;
+}
+window.addEventListener("hashchange", loadLink);
+if (!loadLink()) load(names[0] || "");
 window.addEventListener("resize", refresh);
 
 (async () => {

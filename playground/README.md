@@ -11,7 +11,8 @@ go run ./playground/gen
 ```
 
 That writes `playground/dist/` (`index.html`, `nerve.wasm`, `wasm_exec.js`),
-with every program in `examples/` built into the page. Serve the folder with
+with every program in `examples/` built into the page, and the documentation in
+`playground/dist/docs/`. Serve the folder with
 any static host:
 
 ```sh
