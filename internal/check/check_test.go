@@ -39,8 +39,14 @@ test "clock":
     provide FixedClock(10):
         assert now_plus(1) == 11
 
+def first(a: str, b: str) -> int fails Malformed:
+    return parse_int(a) ?? parse_int(b)
+
 x = size()
 r = try read("y")
+y = parse_int("a") ?? parse_int("b") ?? 0
+z = (parse_int("a") ?? parse_int("3"))?
+e = try (parse_int("a") ?? parse_int("b"))
 `
 	if got := problems(t, src); got != "" {
 		t.Errorf("unexpected problems:\n%s", got)
@@ -67,12 +73,14 @@ func TestNeeds(t *testing.T) {
 
 func TestFails(t *testing.T) {
 	cases := map[string]string{
-		"x = parse_int(\"1\")\n":                            "parse_int() can fail with Malformed",
-		"def f() -> int:\n    return parse_int(\"1\")?\n":   "the ? passes Malformed up, so f() must list it",
-		"def f() -> int:\n    return parse_int(\"1\")\n":    "returning this call passes Malformed up",
-		"def f():\n    fail Nope\n":                         "f() fails with Nope here, but its signature doesn't list it",
-		"def g() fails A:\n    fail A\ndef f():\n    g()\n": "g() can fail with A",
-		"def f() needs Fs:\n    s = Fs.read_text(\"x\")\n":  "Fs.read_text() can fail with NotFound, IoError",
+		"x = parse_int(\"1\")\n":                                             "parse_int() can fail with Malformed",
+		"def f() -> int:\n    return parse_int(\"1\")?\n":                    "the ? passes Malformed up, so f() must list it",
+		"def f() -> int:\n    return parse_int(\"1\")\n":                     "returning this call passes Malformed up",
+		"x = parse_int(\"1\") ?? parse_int(\"2\")\n":                         "parse_int() can fail with Malformed",
+		"def f() -> int:\n    return parse_int(\"a\") ?? parse_int(\"b\")\n": "returning this call passes Malformed up",
+		"def f():\n    fail Nope\n":                                          "f() fails with Nope here, but its signature doesn't list it",
+		"def g() fails A:\n    fail A\ndef f():\n    g()\n":                  "g() can fail with A",
+		"def f() needs Fs:\n    s = Fs.read_text(\"x\")\n":                   "Fs.read_text() can fail with NotFound, IoError",
 	}
 	for src, want := range cases {
 		if got := problems(t, src); !strings.Contains(got, want) {

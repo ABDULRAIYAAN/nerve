@@ -802,7 +802,7 @@ func (c *checker) expr(e ast.Expr, sc *scope, returned bool) {
 		c.expr(e.R, sc, false)
 	case *ast.Coalesce:
 		c.handled(e.L, sc, "??")
-		c.expr(e.R, sc, false)
+		c.expr(e.R, sc, returned)
 	case *ast.Try:
 		c.handled(e.X, sc, "?")
 	case *ast.Capture:
@@ -852,6 +852,12 @@ func (c *checker) expr(e ast.Expr, sc *scope, returned bool) {
 
 // handled checks x where its error is dealt with by "?" or "??".
 func (c *checker) handled(x ast.Expr, sc *scope, how string) {
+	if co, ok := x.(*ast.Coalesce); ok {
+		// In `a() ?? b() ?? 0`, the 0 takes care of an error from b().
+		c.handled(co.L, sc, "??")
+		c.handled(co.R, sc, how)
+		return
+	}
 	call, ok := x.(*ast.Call)
 	if !ok {
 		c.expr(x, sc, false)
