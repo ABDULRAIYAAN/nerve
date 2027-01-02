@@ -1,7 +1,7 @@
 # Roadmap
 
-Each item is one build. Items are done in order, top to bottom. An item is only
-checked off when it has tests and every existing test still passes.
+How Nerve got to 1.0. Each item was one build, and only checked off when it had
+tests and every older test still passed.
 
 ## Done
 
@@ -27,12 +27,21 @@ checked off when it has tests and every existing test still passes.
 - [x] Bytecode compiler and stack VM, 1.9x to 5.1x faster than the tree-walker on the six programs in `bench/`. It is the default; `--engine tree` picks the tree-walker, and `nerve bytecode` shows the compiled code
 - [x] Structured concurrency: `race` and `parallel` blocks in both engines, with `do:` for branches of several steps. Tests try up to 100 orders picked from the seed and explain the one that fails; `FixedClock` time passes only when every branch is asleep
 - [x] Docs site (`docs/`): a guide, every built-in function, method and service, the command line, syntax and error messages. Every sample is run by a test, and programs of one file open in the playground
+- [x] 1.0: fuzz tests for every stage, limits on nesting and memory, a README whose samples are tested, one way to give options to every command, and a changelog
 
 ## Next
 
-Nothing left before 1.0. What remains is the release itself: fuzz the lexer and
-parser, follow the README as a new user, write a changelog and set the version.
+Nothing. 1.0 is finished.
+
+## Ideas for later
+
+Small things, none of them promised:
+
+- `nerve check` could warn about a variable or import that is never used
+- The VS Code extension could run `nerve check` and underline the mistakes
+- Going back through earlier lines with the arrow keys at the prompt
 
 ## Needs Raiyaan (skip in daily builds)
 
 - [ ] Host the browser playground and the docs on Vercel: import the repo at vercel.com/new (vercel.json has the settings), then link the address from the README. The docs go online with it, at `/docs`
+- [ ] Make the release official: `git tag v1.0.0 && git push origin v1.0.0`. Until then `go install ...@latest` installs the newest commit. Go keeps a tag for ever, so do it when you are happy with 1.0
