@@ -1,0 +1,74 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{{if eq .Name "index"}}Nerve documentation{{else}}{{.Title}} - Nerve{{end}}</title>
+<meta name="description" content="{{.Summary}}">
+<meta name="color-scheme" content="light dark">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Cpath d='M3 24 L10 8 L16 20 L22 11 L29 24' fill='none' stroke='%23d99e00' stroke-width='3.4' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<a class="skip" href="#main">Skip to the text</a>
+
+<header class="top">
+  <a class="brand" href="index.html"><svg viewBox="0 0 32 32" aria-hidden="true"><path d="M3 24 L10 8 L16 20 L22 11 L29 24"/></svg>Nerve</a>
+  <nav aria-label="Site">
+    <a class="to-pages" href="#pages">Pages</a>
+    {{- if .Playground}}
+    <a href="{{.Playground}}index.html">Playground</a>
+    {{- end}}
+    <a href="https://github.com/ABDULRAIYAAN/nerve">GitHub</a>
+  </nav>
+</header>
+
+<main id="main">
+<article>
+{{.Body}}</article>
+<nav class="near" aria-label="Previous and next page">
+  {{- with .Prev}}
+  <a rel="prev" href="{{.Href}}"><span>Before this</span>{{.Title}}</a>
+  {{- end}}
+  {{- with .Next}}
+  <a rel="next" href="{{.Href}}"><span>Read next</span>{{.Title}}</a>
+  {{- end}}
+</nav>
+</main>
+
+{{if .Contents -}}
+<nav class="contents" aria-label="On this page">
+  <h2>On this page</h2>
+  <ul>
+    {{- range .Contents}}
+    <li{{if .Sub}} class="sub"{{end}}><a href="{{.Href}}">{{.Title}}</a></li>
+    {{- end}}
+  </ul>
+</nav>
+{{- end}}
+
+<nav class="pages" id="pages" aria-label="Pages">
+  <div class="search" hidden>
+    <input id="search" type="search" placeholder="Find a page or function" aria-label="Find a page or function" autocomplete="off" spellcheck="false">
+    <ul id="found" hidden></ul>
+  </div>
+  <div id="list">
+    {{- range .Groups}}
+    <h2>{{.Title}}</h2>
+    <ul>
+      {{- range .Links}}
+      <li><a href="{{.Href}}"{{if .Here}} aria-current="page"{{end}}>{{.Title}}</a></li>
+      {{- end}}
+    </ul>
+    {{- end}}
+  </div>
+  <div class="key">
+    <h2>Colours in code</h2>
+    <p><code><span class="s">Fs</span></code> what it touches</p>
+    <p><code><span class="e">NotFound</span></code> how it can fail</p>
+  </div>
+</nav>
+
+<script src="docs.js"></script>
+</body>
+</html>
