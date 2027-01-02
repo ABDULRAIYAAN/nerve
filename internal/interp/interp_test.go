@@ -32,6 +32,7 @@ func TestPrograms(t *testing.T) {
 		{`print(parse_int("42") ?? 0, parse_int("nope") ?? -1, 1 == 1.0)`, "42 -1 true\n"},
 		{"n = [0]\ndef next():\n    n[0] += 1\n    return n[0]\nxs = [0, 0, 0]\nxs[next()] += 5\nprint(xs, n)", "[0, 5, 0] [1]\n"},
 		{"struct P:\n    x: int\nn = [0]\np = P(1)\ndef get():\n    n[0] += 1\n    return p\nget().x += 4\nprint(p, n)", "P(x=5) [1]\n"},
+		{"print(int(2.9), int(-2.9), int(true), int(-9223372036854775807.0 - 1))", "2 -2 1 -9223372036854775808\n"},
 		{"print(not (1 in [1,2]), 3 not in [1, 2], \"ell\" in \"hello\")", "false true true\n"},
 	}
 	for _, c := range cases {
@@ -48,17 +49,20 @@ func TestPrograms(t *testing.T) {
 
 func TestRuntimeErrors(t *testing.T) {
 	cases := map[string]string{
-		"print(1 / 0)":                           "division by zero",
-		"print([1][3])":                          "out of range",
-		"print({}[\"k\"])":                       "is not in the map",
-		"print(9223372036854775807 + 1)":         "integer overflow",
-		"if 1: print(1)":                         "must be true or false",
-		"def f(a: int):\n    pass\nf(\"x\")":     "expects a to be int",
-		"def f() -> int:\n    return \"x\"\nf()": "should return int",
-		"def f(): return f()\nf()":               "too much recursion",
-		"print(nope)":                            "'nope' is not defined",
-		"Fs = 1":                                 "built-in service name",
-		"def f(a):\n    pass\nf()":               "takes 1 argument but got 0",
+		"print(1 / 0)":                            "division by zero",
+		"print([1][3])":                           "out of range",
+		"print({}[\"k\"])":                        "is not in the map",
+		"print(9223372036854775807 + 1)":          "integer overflow",
+		"if 1: print(1)":                          "must be true or false",
+		"def f(a: int):\n    pass\nf(\"x\")":      "expects a to be int",
+		"def f() -> int:\n    return \"x\"\nf()":  "should return int",
+		"def f(): return f()\nf()":                "too much recursion",
+		"print(nope)":                             "'nope' is not defined",
+		"Fs = 1":                                  "built-in service name",
+		"def f(a):\n    pass\nf()":                "takes 1 argument but got 0",
+		"print(int(9223372036854775807.0))":       "can't turn 9.223372036854776e+18 into an int",
+		"def f(x):\n    return x()\nf(5)":         "an int can't be called like a function",
+		"def f(x):\n    for i in x: pass\nf(nil)": "can't loop over nil",
 	}
 	for src, want := range cases {
 		_, err := runSrc(t, src)

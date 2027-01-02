@@ -81,7 +81,8 @@ func builtins() map[string]*Builtin {
 		case int64:
 			return x, nil
 		case float64:
-			if math.IsNaN(x) || math.IsInf(x, 0) || x > math.MaxInt64 || x < math.MinInt64 {
+			// 1<<63 is the first float above the largest int.
+			if math.IsNaN(x) || x >= 1<<63 || x < math.MinInt64 {
 				return nil, rtErr(at, "can't turn %s into an int", Show(x))
 			}
 			return int64(x), nil
@@ -93,7 +94,7 @@ func builtins() map[string]*Builtin {
 		case string:
 			return nil, rtErr(at, "int() doesn't read text; use parse_int(%s) ?? fallback", Repr(x))
 		}
-		return nil, rtErr(at, "can't turn a %s into an int", TypeName(args[0]))
+		return nil, rtErr(at, "can't turn %s into an int", aType(args[0]))
 	})
 
 	def("float", func(in *Interp, at token.Pos, args []Value) (Value, error) {
@@ -108,7 +109,7 @@ func builtins() map[string]*Builtin {
 		case string:
 			return nil, rtErr(at, "float() doesn't read text; use parse_float(%s) ?? fallback", Repr(x))
 		}
-		return nil, rtErr(at, "can't turn a %s into a float", TypeName(args[0]))
+		return nil, rtErr(at, "can't turn %s into a float", aType(args[0]))
 	})
 
 	def("parse_int", func(in *Interp, at token.Pos, args []Value) (Value, error) {

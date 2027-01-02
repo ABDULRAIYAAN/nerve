@@ -301,6 +301,9 @@ func (l *lexer) lexOperator() error {
 		'{': token.LBrace, '}': token.RBrace, ',': token.Comma, ':': token.Colon, '.': token.Dot, '|': token.Pipe,
 	}
 	k, ok := oneChar[r]
+	if r == '\'' {
+		return diag.New("syntax error", p, "text goes in double quotes, like \"hi\"")
+	}
 	if !ok {
 		return diag.New("syntax error", p, "unexpected character %q", r)
 	}

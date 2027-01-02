@@ -175,6 +175,18 @@ func TypeName(v Value) string {
 	return fmt.Sprintf("%T", v)
 }
 
+// aType is TypeName with its article, for messages: "an int", "a str", "nil".
+func aType(v Value) string {
+	name := TypeName(v)
+	switch {
+	case name == "nil":
+		return name
+	case strings.ContainsAny(name[:1], "aeiouAEIO"):
+		return "an " + name
+	}
+	return "a " + name
+}
+
 // Show turns a value into text for print and string interpolation.
 func Show(v Value) string { return show(v, false, 0) }
 

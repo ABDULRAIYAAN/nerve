@@ -1032,8 +1032,14 @@ func layerName(l ast.Expr) string {
 	return "?"
 }
 
+// pythonWords are names from Python that Nerve spells differently.
+var pythonWords = map[string]string{"None": "nil", "True": "true", "False": "false"}
+
 // suggest finds a defined name close to a misspelled one.
 func (c *checker) suggest(name string) string {
+	if word, ok := pythonWords[name]; ok {
+		return word
+	}
 	best, bestD := "", 3
 	for n := range c.names {
 		d := distance(strings.ToLower(n), strings.ToLower(name))

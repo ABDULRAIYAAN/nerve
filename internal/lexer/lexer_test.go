@@ -77,6 +77,7 @@ func TestNumbers(t *testing.T) {
 func TestErrors(t *testing.T) {
 	cases := map[string]string{
 		"x = \"open":          "never closed",
+		"x = 'hi'":            "text goes in double quotes",
 		"if a:\n    b\n  c\n": "indentation doesn't match",
 		"x = 1 $ 2":           "unexpected character",
 		"x = 12abc":           "right after a number",

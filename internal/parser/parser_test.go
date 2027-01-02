@@ -108,6 +108,7 @@ func TestSyntaxErrors(t *testing.T) {
 		"x = (1 + 2\n":                        "to close the parenthesis",
 		"def f(a, a):\n    x\n":               "listed twice",
 		"x = \"{}\"\n":                        "empty {}",
+		"x = \"{m[\"a\"]}\"\n":                "Inside {} you can't use quotes",
 		"provide 3:\n    x\n":                 "layer names",
 		"match x:\n    case -n:\n        y\n": "must be a plain value",
 		"parallel x:\n    y\n":                "expected ':' after 'parallel'",

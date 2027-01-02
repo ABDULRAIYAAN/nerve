@@ -747,14 +747,14 @@ func setIndex(obj, idx, v Value, at token.Pos) error {
 		o.Set(k, v)
 		return nil
 	}
-	return rtErr(at, "can't set items of a %s", TypeName(obj))
+	return rtErr(at, "can't set items of %s", aType(obj))
 }
 
 // setAttr runs obj.name = v.
 func setAttr(obj Value, name string, v Value, at token.Pos) error {
 	sv, ok := obj.(*StructVal)
 	if !ok {
-		return rtErr(at, "a %s has no fields you can set", TypeName(obj))
+		return rtErr(at, "%s has no fields you can set", aType(obj))
 	}
 	return sv.set(name, v, at)
 }
@@ -963,7 +963,7 @@ func (in *Interp) attr(x Value, name string, at token.Pos) (Value, error) {
 	if f := method(x, name); f != nil {
 		return &BoundMethod{Recv: x, Name: name, Fn: f}, nil
 	}
-	return nil, rtErr(at, "a %s has no method or field '%s'", TypeName(x), name)
+	return nil, rtErr(at, "%s has no method or field '%s'", aType(x), name)
 }
 
 func suggestService(s *services.Service) string {
@@ -1077,7 +1077,7 @@ func (in *Interp) CallValue(fn Value, args []Value, at token.Pos) (Value, error)
 	if err := checkNotError(fn, at); err != nil {
 		return nil, err
 	}
-	return nil, rtErr(at, "a %s can't be called like a function", TypeName(fn))
+	return nil, rtErr(at, "%s can't be called like a function", aType(fn))
 }
 
 func (in *Interp) callFunction(f *Function, args []Value, at token.Pos) (Value, error) {
@@ -1203,7 +1203,7 @@ func negate(x Value, at, xAt token.Pos) (Value, error) {
 	if err := checkNotError(x, xAt); err != nil {
 		return nil, err
 	}
-	return nil, rtErr(at, "can't negate a %s", TypeName(x))
+	return nil, rtErr(at, "can't negate %s", aType(x))
 }
 
 func not(x Value, at, xAt token.Pos) (Value, error) {
@@ -1220,7 +1220,7 @@ func not(x Value, at, xAt token.Pos) (Value, error) {
 func mapKey(v Value, at token.Pos) (Value, error) {
 	k := normKey(v)
 	if !hashable(k) {
-		return nil, rtErr(at, "a %s can't be a map key (use int, float, str, bool or nil)", TypeName(v))
+		return nil, rtErr(at, "%s can't be a map key (use int, float, str, bool or nil)", aType(v))
 	}
 	return k, nil
 }
@@ -1423,7 +1423,7 @@ func index(x, idx Value, at token.Pos) (Value, error) {
 		}
 		return string(runes[i]), nil
 	}
-	return nil, rtErr(at, "can't index a %s", TypeName(x))
+	return nil, rtErr(at, "can't index %s", aType(x))
 }
 
 func iterate(v Value, at token.Pos) ([]Value, error) {
@@ -1442,5 +1442,5 @@ func iterate(v Value, at token.Pos) ([]Value, error) {
 	if err := checkNotError(v, at); err != nil {
 		return nil, err
 	}
-	return nil, rtErr(at, "can't loop over a %s", TypeName(v))
+	return nil, rtErr(at, "can't loop over %s", aType(v))
 }

@@ -84,6 +84,8 @@ func TestFails(t *testing.T) {
 func TestNamesAndPlacement(t *testing.T) {
 	cases := map[string]string{
 		"page_size = 1\nprint(pagesize)\n": "Did you mean 'page_size'?",
+		"x = True\n":                       "Did you mean 'true'?",
+		"print(None)\n":                    "Did you mean 'nil'?",
 		"break\n":                          "'break' is only allowed inside a loop",
 		"return 1\n":                       "'return' is only allowed inside a function",
 		"def f():\n    test \"x\":\n        pass\n": "tests must be at the top level",

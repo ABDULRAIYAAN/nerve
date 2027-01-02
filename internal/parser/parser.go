@@ -1286,7 +1286,7 @@ func (p *parser) stringLit(t token.Token) (ast.Expr, error) {
 			}
 		}
 		if j >= len(runes) {
-			return nil, diag.New("syntax error", t.Pos, "'{' in this string is never closed; write \\{ for a literal brace")
+			return nil, diag.New("syntax error", t.Pos, "'{' in this string is never closed. Inside {} you can't use quotes, so give that value a name on the line above. For a plain brace write \\{")
 		}
 		inner := strings.TrimSpace(string(runes[i+1 : j]))
 		if inner == "" {
