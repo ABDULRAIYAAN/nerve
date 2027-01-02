@@ -59,7 +59,7 @@ func TestStrings(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if toks[0].Kind != token.String || toks[0].Text != "a\tb\n\"q\" "+string(LiteralBrace)+"x}" {
+	if toks[0].Kind != token.String || toks[0].Text != "a\tb\n\"q\" "+string(Literal)+"{x}" {
 		t.Errorf("got %q", toks[0].Text)
 	}
 }
@@ -88,5 +88,41 @@ func TestErrors(t *testing.T) {
 		if err == nil || !strings.Contains(err.Error(), want) {
 			t.Errorf("Lex(%q) = %v, want error containing %q", src, err, want)
 		}
+	}
+}
+
+func TestErrorPositions(t *testing.T) {
+	for _, c := range []struct{ src, at, want string }{
+		{"\xff\xfex\x00=\x001\x00", "1:1", "saved as UTF-16"},
+		{"x = 1\ny = \"caf\xe9\"\n", "2:9", "isn't UTF-8"},
+		{"x = \"abc\\\ny = 1\n", "1:5", "never closed"},
+		{"x = \"ab\\q\"\n", "1:8", "unknown escape \\q"},
+		{"if a:\n\t\tb\n\tc\n", "3:2", "indentation doesn't match"},
+	} {
+		_, err := Lex(c.src)
+		if err == nil || !strings.Contains(err.Error(), c.want) || !strings.Contains(err.Error(), "at "+c.at+":") {
+			t.Errorf("Lex(%q) = %v, want %q at %s", c.src, err, c.want, c.at)
+		}
+	}
+}
+
+func TestByteOrderMark(t *testing.T) {
+	toks, err := Lex("\uFEFFx = 1\n")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if toks[0].Text != "x" || toks[0].Pos.Col != 1 {
+		t.Errorf("first token is %v at %s", toks[0], toks[0].Pos)
+	}
+}
+
+func TestPlainText(t *testing.T) {
+	// Any character can be in a string, also the one that marks literal braces.
+	toks, err := Lex(`"\{a} ` + string(Literal) + `{b}"`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, want := PlainText(toks[0].Text), "{a} "+string(Literal)+"{b}"; got != want {
+		t.Errorf("got %q, want %q", got, want)
 	}
 }

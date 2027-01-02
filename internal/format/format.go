@@ -19,6 +19,7 @@ import (
 // Source formats src. It returns an error, and changes nothing, if src has a
 // syntax error.
 func Source(src string) (string, error) {
+	src = lexer.WithoutBOM(src)
 	if _, err := parser.Parse(src); err != nil {
 		return "", err
 	}
@@ -289,6 +290,9 @@ func space(p, t token.Token, depth int, unary bool) bool {
 	// named arguments: f(name=value)
 	if depth > 0 && (t.Kind == token.Assign || p.Kind == token.Assign) {
 		return false
+	}
+	if p.Kind == token.Question && t.Kind == token.Question {
+		return true // together they would be the operator ??
 	}
 	switch t.Kind {
 	case token.RParen, token.RBracket, token.RBrace, token.Comma, token.Dot, token.Question:

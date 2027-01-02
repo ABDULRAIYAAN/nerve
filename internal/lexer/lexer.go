@@ -6,7 +6,10 @@
 package lexer
 
 import (
+	"strconv"
 	"strings"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/ABDULRAIYAAN/nerve/internal/diag"
 	"github.com/ABDULRAIYAAN/nerve/internal/token"
@@ -15,9 +18,33 @@ import (
 // TabWidth is how many columns a tab counts for when measuring indentation.
 const TabWidth = 4
 
-// LiteralBrace stands in for an escaped \{ inside a string token, so the parser
-// can tell it apart from a { that starts an interpolation like "hi {name}".
-const LiteralBrace = '\uE000'
+// Literal comes before a character of a string token that stands for itself.
+// An escaped \{ becomes Literal and {, so the parser can tell it apart from a
+// { that starts an interpolation like "hi {name}". Literal itself is written
+// twice.
+const Literal = '\uE000'
+
+// PlainText is the text of a string token that can't have interpolation.
+func PlainText(s string) string {
+	if !strings.ContainsRune(s, Literal) {
+		return s
+	}
+	var b strings.Builder
+	literal := false
+	for _, r := range s {
+		if r == Literal && !literal {
+			literal = true
+			continue
+		}
+		literal = false
+		b.WriteRune(r)
+	}
+	return b.String()
+}
+
+// WithoutBOM removes the invisible mark some Windows editors put at the start
+// of a file.
+func WithoutBOM(src string) string { return strings.TrimPrefix(src, "\uFEFF") }
 
 type lexer struct {
 	file   string
@@ -25,6 +52,7 @@ type lexer struct {
 	i      int
 	line   int
 	col    int
+	inline bool  // inside {} in a string, where there are no comments
 	depth  int   // nesting of (), [], {}
 	indent []int // indentation stack, always starts with 0
 	toks   []token.Token
@@ -35,11 +63,48 @@ func Lex(src string) ([]token.Token, error) { return LexFile("", src) }
 
 // LexFile is Lex for the contents of a file, whose path goes in every position.
 func LexFile(file, src string) ([]token.Token, error) {
-	l := &lexer{file: file, src: []rune(src), line: 1, col: 1, indent: []int{0}}
+	return lex(&lexer{file: file}, WithoutBOM(src))
+}
+
+// LexInline is Lex for the code inside {} in a string.
+func LexInline(src string) ([]token.Token, error) { return lex(&lexer{inline: true}, src) }
+
+func lex(l *lexer, src string) ([]token.Token, error) {
+	l.line, l.col, l.indent = 1, 1, []int{0}
+	if err := checkUTF8(l.file, src); err != nil {
+		return nil, err
+	}
+	l.src = []rune(src)
 	if err := l.run(); err != nil {
 		return nil, err
 	}
 	return l.toks, nil
+}
+
+// checkUTF8 finds the first place in src that isn't UTF-8 text, so a file in
+// another encoding gives a clear error instead of strange characters.
+func checkUTF8(file, src string) error {
+	if utf8.ValidString(src) {
+		return nil
+	}
+	p := token.Pos{Line: 1, Col: 1, File: file}
+	if strings.HasPrefix(src, "\xff\xfe") || strings.HasPrefix(src, "\xfe\xff") {
+		return diag.New("syntax error", p, "this file is saved as UTF-16. Save it as UTF-8 in your editor")
+	}
+	for len(src) > 0 {
+		r, size := utf8.DecodeRuneInString(src)
+		if r == utf8.RuneError && size == 1 {
+			break
+		}
+		if r == '\n' {
+			p.Line++
+			p.Col = 1
+		} else {
+			p.Col++
+		}
+		src = src[size:]
+	}
+	return diag.New("syntax error", p, "this character isn't UTF-8. Save the file as UTF-8 in your editor")
 }
 
 func (l *lexer) pos() token.Pos { return token.Pos{Line: l.line, Col: l.col, File: l.file} }
@@ -107,6 +172,9 @@ func (l *lexer) run() error {
 		case r == ' ' || r == '\t' || r == '\r':
 			l.advance()
 		case r == '#':
+			if l.inline {
+				return diag.New("syntax error", l.pos(), "there can't be a comment here")
+			}
 			for l.i < len(l.src) && l.peek(0) != '\n' {
 				l.advance()
 			}
@@ -141,7 +209,6 @@ func (l *lexer) run() error {
 func (l *lexer) handleIndent() error {
 	for {
 		width := 0
-		start := l.pos()
 		for l.i < len(l.src) {
 			r := l.peek(0)
 			if r == ' ' {
@@ -163,7 +230,7 @@ func (l *lexer) handleIndent() error {
 			l.advance()
 			continue
 		}
-		if r == '#' { // comment-only line
+		if r == '#' && !l.inline { // comment-only line
 			for l.i < len(l.src) && l.peek(0) != '\n' {
 				l.advance()
 			}
@@ -173,7 +240,7 @@ func (l *lexer) handleIndent() error {
 			continue
 		}
 		top := l.indent[len(l.indent)-1]
-		p := token.Pos{Line: start.Line, Col: width + 1, File: l.file}
+		p := l.pos()
 		switch {
 		case width > top:
 			l.indent = append(l.indent, width)
@@ -249,9 +316,10 @@ func (l *lexer) lexString() error {
 			break
 		}
 		if r == '\\' {
-			if l.i >= len(l.src) {
+			if l.i >= len(l.src) || l.peek(0) == '\n' {
 				return diag.New("syntax error", p, "this string is never closed (missing \")")
 			}
+			at := token.Pos{Line: l.line, Col: l.col - 1, File: l.file}
 			esc := l.advance()
 			switch esc {
 			case 'n':
@@ -267,11 +335,15 @@ func (l *lexer) lexString() error {
 			case '0':
 				b.WriteRune(0)
 			case '{':
-				b.WriteRune(LiteralBrace)
+				b.WriteRune(Literal)
+				b.WriteRune('{')
 			default:
-				return diag.New("syntax error", token.Pos{Line: l.line, Col: l.col - 2, File: l.file}, "unknown escape \\%c in string", esc)
+				return diag.New("syntax error", at, "unknown escape \\%s in string (for a backslash, write \\\\)", printable(esc))
 			}
 			continue
+		}
+		if r == Literal {
+			b.WriteRune(Literal)
 		}
 		b.WriteRune(r)
 	}
@@ -279,26 +351,36 @@ func (l *lexer) lexString() error {
 	return nil
 }
 
+var twoChar = map[string]token.Kind{
+	"==": token.Eq, "!=": token.NotEq, "<=": token.LtEq, ">=": token.GtEq,
+	"->": token.Arrow, "??": token.Coalesce,
+	"+=": token.PlusEq, "-=": token.MinusEq, "*=": token.StarEq, "/=": token.SlashEq,
+}
+
+var oneChar = map[rune]token.Kind{
+	'+': token.Plus, '-': token.Minus, '*': token.Star, '/': token.Slash, '%': token.Percent,
+	'=': token.Assign, '<': token.Lt, '>': token.Gt, '?': token.Question,
+	'(': token.LParen, ')': token.RParen, '[': token.LBracket, ']': token.RBracket,
+	'{': token.LBrace, '}': token.RBrace, ',': token.Comma, ':': token.Colon, '.': token.Dot, '|': token.Pipe,
+}
+
+// printable is r as it is, or as an escape like \x00 if it can't be seen.
+func printable(r rune) string {
+	if unicode.IsPrint(r) {
+		return string(r)
+	}
+	return strings.Trim(strconv.QuoteRune(r), "'")
+}
+
 func (l *lexer) lexOperator() error {
 	p := l.pos()
 	r := l.peek(0)
 	two := string(r) + string(l.peek(1))
-	twoChar := map[string]token.Kind{
-		"==": token.Eq, "!=": token.NotEq, "<=": token.LtEq, ">=": token.GtEq,
-		"->": token.Arrow, "??": token.Coalesce,
-		"+=": token.PlusEq, "-=": token.MinusEq, "*=": token.StarEq, "/=": token.SlashEq,
-	}
 	if k, ok := twoChar[two]; ok {
 		l.advance()
 		l.advance()
 		l.emit(k, two, p)
 		return nil
-	}
-	oneChar := map[rune]token.Kind{
-		'+': token.Plus, '-': token.Minus, '*': token.Star, '/': token.Slash, '%': token.Percent,
-		'=': token.Assign, '<': token.Lt, '>': token.Gt, '?': token.Question,
-		'(': token.LParen, ')': token.RParen, '[': token.LBracket, ']': token.RBracket,
-		'{': token.LBrace, '}': token.RBrace, ',': token.Comma, ':': token.Colon, '.': token.Dot, '|': token.Pipe,
 	}
 	k, ok := oneChar[r]
 	if r == '\'' {

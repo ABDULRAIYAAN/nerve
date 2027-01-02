@@ -4,6 +4,8 @@ package diag
 import (
 	"fmt"
 	"strings"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/ABDULRAIYAAN/nerve/internal/token"
 )
@@ -41,22 +43,14 @@ func Render(file string, src string, err error) string {
 	fmt.Fprintf(&b, "  --> %s:%d:%d\n", file, e.Pos.Line, e.Pos.Col)
 	lines := strings.Split(src, "\n")
 	if e.Pos.Line >= 1 && e.Pos.Line <= len(lines) {
-		line := strings.TrimRight(lines[e.Pos.Line-1], "\r")
+		line, col := excerpt(lines[e.Pos.Line-1], e.Pos.Col-1)
 		num := fmt.Sprintf("%d", e.Pos.Line)
 		pad := strings.Repeat(" ", len(num))
 		fmt.Fprintf(&b, " %s |\n", pad)
-		fmt.Fprintf(&b, " %s | %s\n", num, line)
-		col := e.Pos.Col
-		if col < 1 {
-			col = 1
-		}
+		fmt.Fprintf(&b, " %s | %s\n", num, string(line))
 		// keep tabs so the caret lines up with the source line
-		prefix := []rune(line)
-		if col-1 < len(prefix) {
-			prefix = prefix[:col-1]
-		}
 		var caret strings.Builder
-		for _, r := range prefix {
+		for _, r := range line[:col] {
 			if r == '\t' {
 				caret.WriteRune('\t')
 			} else {
@@ -66,4 +60,36 @@ func Render(file string, src string, err error) string {
 		fmt.Fprintf(&b, " %s | %s^\n", pad, caret.String())
 	}
 	return b.String()
+}
+
+// Longer lines than maxLine are cut to what is around the error.
+const (
+	maxLine = 200
+	around  = 60
+)
+
+// excerpt returns the part of a source line to show, and where the character
+// at col is in it. Characters a terminal would act on become visible marks.
+func excerpt(text string, col int) ([]rune, int) {
+	line := []rune(strings.TrimRight(strings.TrimPrefix(text, "\uFEFF"), "\r"))
+	for i, r := range line {
+		if unicode.IsControl(r) && r != '\t' {
+			line[i] = utf8.RuneError
+		}
+	}
+	col = max(0, min(col, len(line)))
+	if len(line) <= maxLine {
+		return line, col
+	}
+	from, to := max(0, col-around), min(len(line), col+around)
+	part := append([]rune(nil), line[from:to]...)
+	col -= from
+	if from > 0 {
+		part = append([]rune("..."), part...)
+		col += 3
+	}
+	if to < len(line) {
+		part = append(part, []rune("...")...)
+	}
+	return part, col
 }

@@ -9,6 +9,7 @@
 package parser
 
 import (
+	"math"
 	"strconv"
 	"strings"
 
@@ -18,9 +19,20 @@ import (
 	"github.com/ABDULRAIYAAN/nerve/internal/token"
 )
 
+// maxNesting is how many blocks, brackets and signs can be inside each other,
+// and maxLength how many operators, calls and fields one after the other. Real
+// code stays far below. Without a limit, a strange file could use up the stack
+// here or in any later stage, and that would stop Nerve itself.
+const (
+	maxNesting = 200
+	maxLength  = 2000
+)
+
 type parser struct {
-	toks []token.Token
-	i    int
+	toks   []token.Token
+	i      int
+	nested int // how deep this place is
+	height int // how deep the tree of the last expression is
 }
 
 // Parse lexes and parses a whole program.
@@ -37,13 +49,17 @@ func ParseFile(file, src string) (*ast.Program, error) {
 	return p.program()
 }
 
-// ParseExpr parses a single expression (used for string interpolation and the REPL).
+// ParseExpr parses a single expression.
 func ParseExpr(src string) (ast.Expr, error) {
 	toks, err := lexer.Lex(src)
 	if err != nil {
 		return nil, err
 	}
-	p := &parser{toks: toks}
+	return (&parser{toks: toks}).onlyExpr()
+}
+
+// onlyExpr parses an expression with nothing after it.
+func (p *parser) onlyExpr() (ast.Expr, error) {
 	e, err := p.expr()
 	if err != nil {
 		return nil, err
@@ -52,7 +68,7 @@ func ParseExpr(src string) (ast.Expr, error) {
 		p.next()
 	}
 	if !p.at(token.EOF) {
-		return nil, p.errHere("unexpected %s after expression", p.peek())
+		return nil, p.errHere("unexpected %s after the expression", describe(p.peek()))
 	}
 	return e, nil
 }
@@ -97,8 +113,40 @@ func (p *parser) errHere(format string, args ...any) error {
 	return diag.New("syntax error", p.peek().Pos, format, args...)
 }
 
+// nest counts one level deeper. The caller leaves it with `defer p.leave()`.
+func (p *parser) nest() error {
+	p.nested++
+	if p.nested > maxNesting {
+		return p.errHere("this is nested too deeply (more than %d levels). Give the inner part a name, or move it to a function", maxNesting)
+	}
+	return nil
+}
+
+func (p *parser) leave() { p.nested-- }
+
+// join is called after the right side of an operator at pos was parsed. The
+// left side's tree is left deep.
+func (p *parser) join(left int, pos token.Pos) error {
+	p.height = max(left, p.height) + 1
+	if p.height > maxLength {
+		return diag.New("syntax error", pos, "this expression is too long (more than %d parts). Split it into smaller ones, or use a loop", maxLength)
+	}
+	return nil
+}
+
+// short cuts a long piece of source for use in a message.
+func short(s string) string {
+	if r := []rune(s); len(r) > 40 {
+		return string(r[:40]) + "..."
+	}
+	return s
+}
+
 func describe(t token.Token) string {
+	t.Text = short(t.Text)
 	switch t.Kind {
+	case token.String:
+		t.Text = lexer.PlainText(t.Text)
 	case token.Newline:
 		return "end of line"
 	case token.Indent:
@@ -117,9 +165,6 @@ func (p *parser) program() (*ast.Program, error) {
 		if p.accept(token.Newline) {
 			continue
 		}
-		if p.at(token.Indent) {
-			return nil, p.errHere("unexpected indentation")
-		}
 		s, err := p.stmt()
 		if err != nil {
 			return nil, err
@@ -130,7 +175,13 @@ func (p *parser) program() (*ast.Program, error) {
 }
 
 func (p *parser) stmt() (ast.Stmt, error) {
+	if err := p.nest(); err != nil {
+		return nil, err
+	}
+	defer p.leave()
 	switch p.peek().Kind {
+	case token.Indent:
+		return nil, p.errHere("unexpected indentation. Only the lines of a block are indented, and a block starts after a line that ends with ':'")
 	case token.Def:
 		return p.defStmt()
 	case token.If:
@@ -624,6 +675,10 @@ func isPlainValue(e ast.Expr) bool {
 }
 
 func (p *parser) singlePattern() (ast.Pattern, error) {
+	if err := p.nest(); err != nil {
+		return nil, err
+	}
+	defer p.leave()
 	t := p.peek()
 	switch t.Kind {
 	case token.Name:
@@ -707,6 +762,10 @@ func (p *parser) nameList(after token.Kind) ([]string, error) {
 }
 
 func (p *parser) typeRef() (*ast.TypeRef, error) {
+	if err := p.nest(); err != nil {
+		return nil, err
+	}
+	defer p.leave()
 	var n token.Token
 	var err error
 	if p.at(token.Nil) { // allow `-> nil`
@@ -803,7 +862,7 @@ func (p *parser) testStmt() (ast.Stmt, error) {
 	if err != nil {
 		return nil, err
 	}
-	t := &ast.Test{At: at, Name: strings.ReplaceAll(name.Text, string(lexer.LiteralBrace), "{")}
+	t := &ast.Test{At: at, Name: lexer.PlainText(name.Text)}
 	if p.accept(token.For) {
 		for {
 			n, err := p.expect(token.Name, "for an input name, like `for x in ints(0, 100)`")
@@ -913,6 +972,10 @@ func (p *parser) forkStmt() (ast.Stmt, error) {
 // ---------- expressions ----------
 
 func (p *parser) expr() (ast.Expr, error) {
+	if err := p.nest(); err != nil {
+		return nil, err
+	}
+	defer p.leave()
 	if p.at(token.Lambda) {
 		return p.lambda()
 	}
@@ -955,9 +1018,13 @@ func (p *parser) coalesce() (ast.Expr, error) {
 		return nil, err
 	}
 	for p.at(token.Coalesce) {
+		left := p.height
 		op := p.next()
 		r, err := p.additive()
 		if err != nil {
+			return nil, err
+		}
+		if err := p.join(left, op.Pos); err != nil {
 			return nil, err
 		}
 		l = &ast.Coalesce{At: op.Pos, L: l, R: r}
@@ -971,9 +1038,13 @@ func (p *parser) or() (ast.Expr, error) {
 		return nil, err
 	}
 	for p.at(token.Or) {
+		left := p.height
 		op := p.next()
 		r, err := p.and()
 		if err != nil {
+			return nil, err
+		}
+		if err := p.join(left, op.Pos); err != nil {
 			return nil, err
 		}
 		l = &ast.Logical{At: op.Pos, Op: token.Or, L: l, R: r}
@@ -987,9 +1058,13 @@ func (p *parser) and() (ast.Expr, error) {
 		return nil, err
 	}
 	for p.at(token.And) {
+		left := p.height
 		op := p.next()
 		r, err := p.not()
 		if err != nil {
+			return nil, err
+		}
+		if err := p.join(left, op.Pos); err != nil {
 			return nil, err
 		}
 		l = &ast.Logical{At: op.Pos, Op: token.And, L: l, R: r}
@@ -999,6 +1074,10 @@ func (p *parser) and() (ast.Expr, error) {
 
 func (p *parser) not() (ast.Expr, error) {
 	if p.at(token.Not) {
+		if err := p.nest(); err != nil {
+			return nil, err
+		}
+		defer p.leave()
 		op := p.next()
 		x, err := p.not()
 		if err != nil {
@@ -1024,12 +1103,16 @@ func (p *parser) comparison() (ast.Expr, error) {
 				return l, nil
 			}
 		}
+		left := p.height
 		op := p.next()
 		if isNotIn {
 			p.next() // in
 		}
 		r, err := p.coalesce()
 		if err != nil {
+			return nil, err
+		}
+		if err := p.join(left, op.Pos); err != nil {
 			return nil, err
 		}
 		if isNotIn {
@@ -1046,9 +1129,13 @@ func (p *parser) additive() (ast.Expr, error) {
 		return nil, err
 	}
 	for p.at(token.Plus) || p.at(token.Minus) {
+		left := p.height
 		op := p.next()
 		r, err := p.multiplicative()
 		if err != nil {
+			return nil, err
+		}
+		if err := p.join(left, op.Pos); err != nil {
 			return nil, err
 		}
 		l = &ast.Binary{At: op.Pos, Op: op.Kind, L: l, R: r}
@@ -1062,9 +1149,13 @@ func (p *parser) multiplicative() (ast.Expr, error) {
 		return nil, err
 	}
 	for p.at(token.Star) || p.at(token.Slash) || p.at(token.Percent) {
+		left := p.height
 		op := p.next()
 		r, err := p.unary()
 		if err != nil {
+			return nil, err
+		}
+		if err := p.join(left, op.Pos); err != nil {
 			return nil, err
 		}
 		l = &ast.Binary{At: op.Pos, Op: op.Kind, L: l, R: r}
@@ -1081,6 +1172,12 @@ func callPos(fn ast.Expr) token.Pos {
 }
 
 func (p *parser) unary() (ast.Expr, error) {
+	if p.at(token.TryKw) || p.at(token.Minus) {
+		if err := p.nest(); err != nil {
+			return nil, err
+		}
+		defer p.leave()
+	}
 	if p.at(token.TryKw) {
 		op := p.next()
 		x, err := p.unary()
@@ -1091,6 +1188,11 @@ func (p *parser) unary() (ast.Expr, error) {
 	}
 	if p.at(token.Minus) {
 		op := p.next()
+		if n := p.peek(); n.Kind == token.Int && n.Text == "9223372036854775808" && !startsPostfix(p.peekAt(1).Kind) {
+			p.next() // the smallest int, which has no positive twin
+			p.height = 1
+			return &ast.IntLit{At: op.Pos, Value: math.MinInt64}, nil
+		}
 		x, err := p.unary()
 		if err != nil {
 			return nil, err
@@ -1100,12 +1202,22 @@ func (p *parser) unary() (ast.Expr, error) {
 	return p.postfix()
 }
 
+func startsPostfix(k token.Kind) bool {
+	return k == token.LParen || k == token.LBracket || k == token.Dot || k == token.Question
+}
+
 func (p *parser) postfix() (ast.Expr, error) {
 	x, err := p.primary()
 	if err != nil {
 		return nil, err
 	}
 	for {
+		// The tree grows by one level for each (), [], . and ?, and is at
+		// least as deep as what is inside the brackets.
+		left, inside, at := p.height, 0, p.peek().Pos
+		if !startsPostfix(p.peek().Kind) {
+			return x, nil
+		}
 		switch p.peek().Kind {
 		case token.LParen:
 			p.next()
@@ -1124,6 +1236,7 @@ func (p *parser) postfix() (ast.Expr, error) {
 						}
 					}
 					call.Kwargs = append(call.Kwargs, ast.KwArg{At: n.Pos, Name: n.Text, Value: v})
+					inside = max(inside, p.height)
 				} else {
 					if len(call.Kwargs) > 0 {
 						return nil, p.errHere("unnamed arguments must come before named ones like name=value")
@@ -1133,6 +1246,7 @@ func (p *parser) postfix() (ast.Expr, error) {
 						return nil, err
 					}
 					call.Args = append(call.Args, a)
+					inside = max(inside, p.height)
 				}
 				if !p.accept(token.Comma) {
 					break
@@ -1143,7 +1257,7 @@ func (p *parser) postfix() (ast.Expr, error) {
 			}
 			x = call
 		case token.LBracket:
-			at := p.next().Pos
+			p.next()
 			idx, err := p.expr()
 			if err != nil {
 				return nil, err
@@ -1152,6 +1266,7 @@ func (p *parser) postfix() (ast.Expr, error) {
 				return nil, err
 			}
 			x = &ast.Index{At: at, X: x, Idx: idx}
+			inside = p.height
 		case token.Dot:
 			p.next()
 			n, err := p.expect(token.Name, "after '.'")
@@ -1160,16 +1275,19 @@ func (p *parser) postfix() (ast.Expr, error) {
 			}
 			x = &ast.Attr{At: n.Pos, X: x, Name: n.Text}
 		case token.Question:
-			at := p.next().Pos
+			p.next()
 			x = &ast.Try{At: at, X: x}
-		default:
-			return x, nil
+		}
+		p.height = inside
+		if err := p.join(left, at); err != nil {
+			return nil, err
 		}
 	}
 }
 
 func (p *parser) primary() (ast.Expr, error) {
 	t := p.peek()
+	p.height = 1
 	switch t.Kind {
 	case token.Name:
 		p.next()
@@ -1178,14 +1296,14 @@ func (p *parser) primary() (ast.Expr, error) {
 		p.next()
 		v, err := strconv.ParseInt(t.Text, 10, 64)
 		if err != nil {
-			return nil, diag.New("syntax error", t.Pos, "the number %s is too big for an int", t.Text)
+			return nil, diag.New("syntax error", t.Pos, "the number %s is too big for an int", short(t.Text))
 		}
 		return &ast.IntLit{At: t.Pos, Value: v}, nil
 	case token.Float:
 		p.next()
 		v, err := strconv.ParseFloat(t.Text, 64)
 		if err != nil {
-			return nil, diag.New("syntax error", t.Pos, "bad float %s", t.Text)
+			return nil, diag.New("syntax error", t.Pos, "the number %s is too big for a float", short(t.Text))
 		}
 		return &ast.FloatLit{At: t.Pos, Value: v}, nil
 	case token.String:
@@ -1210,12 +1328,14 @@ func (p *parser) primary() (ast.Expr, error) {
 	case token.LBracket:
 		p.next()
 		l := &ast.ListLit{At: t.Pos}
+		inside := 0
 		for !p.at(token.RBracket) {
 			item, err := p.expr()
 			if err != nil {
 				return nil, err
 			}
 			l.Items = append(l.Items, item)
+			inside = max(inside, p.height)
 			if !p.accept(token.Comma) {
 				break
 			}
@@ -1223,10 +1343,12 @@ func (p *parser) primary() (ast.Expr, error) {
 		if _, err := p.expect(token.RBracket, "to close the list"); err != nil {
 			return nil, err
 		}
+		p.height = inside + 1
 		return l, nil
 	case token.LBrace:
 		p.next()
 		m := &ast.MapLit{At: t.Pos}
+		inside := 0
 		for !p.at(token.RBrace) {
 			k, err := p.expr()
 			if err != nil {
@@ -1235,11 +1357,13 @@ func (p *parser) primary() (ast.Expr, error) {
 			if _, err := p.expect(token.Colon, "between a map key and its value"); err != nil {
 				return nil, err
 			}
+			inside = max(inside, p.height)
 			v, err := p.expr()
 			if err != nil {
 				return nil, err
 			}
 			m.Entries = append(m.Entries, ast.MapEntry{Key: k, Value: v})
+			inside = max(inside, p.height)
 			if !p.accept(token.Comma) {
 				break
 			}
@@ -1247,6 +1371,7 @@ func (p *parser) primary() (ast.Expr, error) {
 		if _, err := p.expect(token.RBrace, "to close the map"); err != nil {
 			return nil, err
 		}
+		p.height = inside + 1
 		return m, nil
 	}
 	return nil, p.errHere("expected an expression, found %s", describe(t))
@@ -1255,6 +1380,7 @@ func (p *parser) primary() (ast.Expr, error) {
 // stringLit splits "hi {name}!" into text and expression parts.
 func (p *parser) stringLit(t token.Token) (ast.Expr, error) {
 	s := &ast.StrLit{At: t.Pos}
+	inside := 0
 	runes := []rune(t.Text)
 	var text strings.Builder
 	flush := func() {
@@ -1265,47 +1391,88 @@ func (p *parser) stringLit(t token.Token) (ast.Expr, error) {
 	}
 	for i := 0; i < len(runes); i++ {
 		r := runes[i]
-		if r == lexer.LiteralBrace {
-			text.WriteRune('{')
+		if r == lexer.Literal {
+			i++
+			text.WriteRune(runes[i])
 			continue
 		}
 		if r != '{' {
 			text.WriteRune(r)
 			continue
 		}
-		depth := 1
-		j := i + 1
-		for ; j < len(runes); j++ {
-			if runes[j] == '{' {
-				depth++
-			} else if runes[j] == '}' {
-				depth--
-				if depth == 0 {
-					break
-				}
-			}
-		}
+		j := closing(runes, i)
 		if j >= len(runes) {
 			return nil, diag.New("syntax error", t.Pos, "'{' in this string is never closed. Inside {} you can't use quotes, so give that value a name on the line above. For a plain brace write \\{")
 		}
-		inner := strings.TrimSpace(string(runes[i+1 : j]))
+		inner := strings.TrimSpace(written(runes[i+1 : j]))
 		if inner == "" {
 			return nil, diag.New("syntax error", t.Pos, "empty {} in string; write \\{ for a literal brace")
 		}
-		e, err := ParseExpr(inner)
+		e, err := p.inline(inner)
 		if err != nil {
 			if de, ok := err.(*diag.Error); ok {
-				return nil, diag.New("syntax error", t.Pos, "inside {%s} in this string: %s", inner, de.Msg)
+				return nil, diag.New("syntax error", t.Pos, "inside {%s} in this string: %s", short(inner), de.Msg)
 			}
 			return nil, err
 		}
+		inside = max(inside, p.height)
 		shiftPos(e, t.Pos)
 		flush()
 		s.Parts = append(s.Parts, ast.StrPart{Expr: e})
 		i = j
 	}
 	flush()
+	p.height = inside + 1
 	return s, nil
+}
+
+// closing finds the } that belongs to the { at i, or returns len(text). The
+// code between them can have strings, and brackets in those don't count.
+func closing(text []rune, i int) int {
+	depth, inString := 1, false
+	for j := i + 1; j < len(text); j++ {
+		switch r := text[j]; {
+		case r == lexer.Literal || r == '\\' && inString:
+			j++ // the next one stands for itself
+		case r == '"':
+			inString = !inString
+		case r == '{' && !inString:
+			depth++
+		case r == '}' && !inString:
+			if depth--; depth == 0 {
+				return j
+			}
+		}
+	}
+	return len(text)
+}
+
+// inline parses the code of an interpolation.
+func (p *parser) inline(src string) (ast.Expr, error) {
+	toks, err := lexer.LexInline(src)
+	if err != nil {
+		return nil, err
+	}
+	in := &parser{toks: toks, nested: p.nested}
+	e, err := in.onlyExpr()
+	p.height = in.height
+	return e, err
+}
+
+// written is the code inside an interpolation as it was typed: a \{ in it
+// belongs to a string inside that code.
+func written(code []rune) string {
+	var b strings.Builder
+	for i := 0; i < len(code); i++ {
+		if code[i] == lexer.Literal {
+			i++
+			if code[i] == '{' {
+				b.WriteByte('\\')
+			}
+		}
+		b.WriteRune(code[i])
+	}
+	return b.String()
 }
 
 // shiftPos points every node of an interpolated expression at its string, so

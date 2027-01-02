@@ -65,6 +65,7 @@ func TestSpacing(t *testing.T) {
 		"z= a ?? b\n":          "z = a ?? b\n",
 		"r = try f( )\n":       "r = try f()\n",
 		"v = g()?\n":           "v = g()?\n",
+		"v = g() ? ?\n":        "v = g()? ?\n",
 		"match x :\n    case 1|2 :\n        pass\n": "match x:\n    case 1 | 2:\n        pass\n",
 		"x = 1   \n\n\n\n\ny = 2\n":                 "x = 1\n\n\ny = 2\n",
 		"race :\n  a=1\n  do :\n    b=2\n":          "race:\n    a = 1\n    do:\n        b = 2\n",
@@ -115,5 +116,11 @@ func TestAllFilesStableAndSafe(t *testing.T) {
 		if strings.Contains(once, "\t") {
 			t.Errorf("%s: output has a tab", f)
 		}
+	}
+}
+
+func TestByteOrderMarkIsRemoved(t *testing.T) {
+	if got, err := Source("\uFEFFx=1\r\n"); err != nil || got != "x = 1\n" {
+		t.Errorf("got %q, %v", got, err)
 	}
 }
