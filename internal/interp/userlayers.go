@@ -94,7 +94,16 @@ func (in *Interp) newUserLayer(d *layerDecl, args []Value, at token.Pos) (Servic
 			return nil, rtErr(at, "%s expects %s to be %s, but got %s %s", decl.Name, p.Name, p.Type, TypeName(args[i]), Repr(args[i]))
 		}
 	}
+	// The body of a layer can call functions, and those can start the layer.
+	if in.depth >= MaxDepth {
+		return nil, rtErr(at, "too much recursion: layer %s keeps starting another %s", decl.Name, decl.Name)
+	}
+	if err := in.checkNesting(at); err != nil {
+		return nil, err
+	}
+	in.depth++
 	env, err := d.start(in, args)
+	in.depth--
 	if err != nil {
 		return nil, err
 	}

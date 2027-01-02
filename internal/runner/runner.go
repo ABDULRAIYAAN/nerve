@@ -20,6 +20,37 @@ import (
 // MaxSteps is how much work one playground run may do.
 const MaxSteps = 5_000_000
 
+// MaxMemory is how many bytes of text and lists one playground run may make.
+const MaxMemory = 512 << 20
+
+// MaxOutput is how many bytes of output the page shows.
+const MaxOutput = 1 << 20
+
+// screen keeps what a program prints, up to MaxOutput.
+type screen struct {
+	text bytes.Buffer
+	full bool
+}
+
+func (s *screen) Write(p []byte) (int, error) {
+	if s.full {
+		return len(p), nil
+	}
+	if room := MaxOutput - s.text.Len(); len(p) > room {
+		s.text.Write(bytes.ToValidUTF8(p[:room], nil))
+		s.full = true
+		return len(p), nil
+	}
+	return s.text.Write(p)
+}
+
+func (s *screen) String() string {
+	if s.full {
+		return s.text.String() + "\n... the rest isn't shown, this is the first 1 MB\n"
+	}
+	return s.text.String()
+}
+
 // MaxNesting keeps a run well inside the browser's call stack. Node stops
 // somewhere after 2,400.
 const MaxNesting = 500
@@ -57,8 +88,9 @@ func Run(src, mode string, seed int64) Result {
 		fmt.Fprintf(&out, "%d problem%s found\n", len(errs), plural(len(errs)))
 		return Result{Output: out.String()}
 	}
-	in := interp.NewVM(&out)
-	in.MaxSteps, in.MaxNesting = MaxSteps, MaxNesting
+	printed := &screen{}
+	in := interp.NewVM(printed)
+	in.MaxSteps, in.MaxMemory, in.MaxNesting = MaxSteps, MaxMemory, MaxNesting
 	in.ProvideSandbox()
 	switch mode {
 	case "check":
@@ -71,16 +103,15 @@ func Run(src, mode string, seed int64) Result {
 		if a, ok := err.(*interp.AssertError); ok {
 			err = diag.New("assertion failed", a.At, "%s", a.Msg)
 		}
-		out.WriteString(diag.Render(file, src, err))
-		return Result{Output: out.String()}
+		return Result{Output: printed.String() + diag.Render(file, src, err)}
 	}
-	return Result{Output: out.String(), OK: true}
+	return Result{Output: printed.String(), OK: true}
 }
 
 func runTests(in *interp.Interp, prog *ast.Program, src, file string, out *bytes.Buffer) Result {
 	start := time.Now()
-	var printed bytes.Buffer
-	in.Out = &printed
+	printed := &screen{}
+	in.Out = printed
 	results, err := in.RunTests(prog, "")
 	if err != nil {
 		out.WriteString(diag.Render(file, src, err))
@@ -127,9 +158,9 @@ func runTests(in *interp.Interp, prog *ast.Program, src, file string, out *bytes
 			out.WriteString("      " + line + "\n")
 		}
 	}
-	if printed.Len() > 0 {
+	if text := printed.String(); text != "" {
 		out.WriteString("\nprinted by the tests:\n")
-		out.Write(printed.Bytes())
+		out.WriteString(text)
 	}
 	fmt.Fprintf(out, "\n%d passed, %d failed in %s\n", passed, failed, time.Since(start).Round(time.Microsecond))
 	return Result{Output: out.String(), OK: failed == 0}

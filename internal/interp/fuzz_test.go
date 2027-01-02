@@ -84,7 +84,7 @@ func checkPipeline(t *testing.T, src string) {
 	}
 	for _, tests := range []bool{false, true} {
 		run := func(in *Interp, out *bytes.Buffer) outcome {
-			in.MaxSteps, in.Seed, in.Cases = 2000, 1, 5
+			in.MaxSteps, in.MaxMemory, in.Seed, in.Cases = 2000, 1<<20, 1, 5
 			var o outcome
 			provideFakes(in)
 			if tests {

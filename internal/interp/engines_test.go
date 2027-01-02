@@ -3,6 +3,7 @@ package interp
 import (
 	"bytes"
 	"fmt"
+	"io"
 	"io/fs"
 	"math/rand"
 	"path/filepath"
@@ -164,6 +165,11 @@ var trickyPrograms = map[string]string{
 	"equals itself":         "def make():\n    xs = [1]\n    xs.push(xs)\n    return [xs, xs]\nprint(make() == make(), make() == [1], make() != make())\nprint(make() < make())",
 	"deep and equal":        "a = []\nb = []\nc = [1]\nfor i in range(200000):\n    a = [a]\n    b = [b]\n    c = [c]\nprint(a == b, a == c)",
 	"smallest int":          "x = -9223372036854775808\nprint(x, x + 1, [-9223372036854775808])\nmatch x:\n    case -9223372036854775808: print(\"smallest\")\nprint(-x)",
+	"text that is too long": "s = \"a\" * 10000000\nprint(len(s))\ns * 10000000",
+	"replace too much":      "s = \"a\" * 10000000\nprint(s.replace(\"a\", \"b\") == \"b\" * 10000000)\ns.replace(\"a\", s)",
+	"join too much":         "s = \"a\" * 10000000\nprint(len([\"\"].join(s)), [\"a\", 2].join(\"-\"))\nrange(1000).join(s)",
+	"layer starts itself":   "service S:\n    def go()\nlayer L for S:\n    provide L:\n        x = 1\n    def go():\n        pass\nprovide L:\n    pass",
+	"layer through a call":  "service S:\n    def go()\ndef f():\n    provide L:\n        return 1\nlayer L for S:\n    x = f()\n    def go():\n        pass\nprovide L:\n    pass",
 	"read before assign":    "x = 1\ndef f():\n    print(x)\n    x = 2\n    print(x)\nf()\nprint(x)",
 	"maybe assigned":        "x = \"out\"\ndef f(b):\n    if b:\n        x = \"in\"\n    return x\nprint(f(true), f(false))",
 	"never assigned":        "def f(b):\n    if b:\n        y = 1\n    return y\nprint(f(true))\nprint(f(false))",
@@ -712,4 +718,35 @@ func TestEnginesAgreeOnRandomPrograms(t *testing.T) {
 		t.Errorf("only %d of %d programs ran to the end", finished, programs)
 	}
 	t.Logf("%d of %d programs ran to the end, the rest stopped with the same error on both engines", finished, programs)
+}
+
+func TestLoopsOverRangeUseNoMemory(t *testing.T) {
+	for _, engine := range []func(io.Writer) *Interp{New, NewVM} {
+		in := engine(io.Discard)
+		in.MaxMemory = 1000
+		if err := in.Run(mustParse(t, "for i in range(100000):\n    pass\n")); err != nil || in.made != 0 {
+			t.Errorf("%v, counted %d bytes", err, in.made)
+		}
+	}
+}
+
+// Every way to make big values must stop at the same place on both engines.
+func TestEnginesStopAtTheSameMemory(t *testing.T) {
+	for _, grow := range []string{
+		"s = s + s", "s += s", "s = \"{s} {s}\"", "s = s * 3", "s = [s, s].join(s)", "s = s.replace(\"a\", \"aaa\")",
+		"s = s.upper() + \"a\"", "xs = xs + xs", "xs = xs + xs.slice(0)", "xs = range(len(xs) * 2)", "print(s + s)",
+		"xs.push(s.lower())", "xs = xs.map(lambda x: s)",
+	} {
+		src := "s = \"a\"\nxs = [1]\nwhile true:\n    " + grow + "\n"
+		var got []string
+		for _, engine := range []func(io.Writer) *Interp{New, NewVM} {
+			in := engine(io.Discard)
+			in.MaxMemory = 1 << 20
+			err := in.Run(mustParse(t, src))
+			got = append(got, fmt.Sprint(errText(err), in.made))
+		}
+		if got[0] != got[1] || !strings.Contains(got[0], "stopped after making 1 MB") {
+			t.Errorf("%s:\ntree-walker: %s\nvm:          %s", grow, got[0], got[1])
+		}
+	}
 }

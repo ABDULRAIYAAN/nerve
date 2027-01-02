@@ -32,6 +32,9 @@ func builtins() map[string]*Builtin {
 				return nil, err
 			}
 			parts[i] = Show(a)
+			if err := in.room(at, len(parts[i])); err != nil {
+				return nil, err
+			}
 		}
 		fmt.Fprintln(in.Out, strings.Join(parts, " "))
 		return Nil{}, nil
@@ -143,15 +146,15 @@ func builtins() map[string]*Builtin {
 	})
 
 	def("range", func(in *Interp, at token.Pos, args []Value) (Value, error) {
-		start, step, count, err := rangeArgs(at, args)
+		_, _, count, err := rangeArgs(at, args)
+		if err == nil {
+			err = in.fits(at, int(count)*itemSize)
+		}
 		if err != nil {
 			return nil, err
 		}
-		items := make([]Value, 0, count)
-		for i := int64(0); i < count; i++ {
-			items = append(items, start+i*step)
-		}
-		return &List{Items: items}, nil
+		items, err := rangeItems(at, args)
+		return &List{Items: items}, err
 	})
 
 	def("abs", func(in *Interp, at token.Pos, args []Value) (Value, error) {
@@ -245,6 +248,19 @@ func builtins() map[string]*Builtin {
 
 	genBuiltins(def)
 	return b
+}
+
+// rangeItems returns the numbers of a range().
+func rangeItems(at token.Pos, args []Value) ([]Value, error) {
+	start, step, count, err := rangeArgs(at, args)
+	if err != nil {
+		return nil, err
+	}
+	items := make([]Value, 0, count)
+	for i := int64(0); i < count; i++ {
+		items = append(items, start+i*step)
+	}
+	return items, nil
 }
 
 // rangeArgs reads the arguments of range() as a first number, a step and how

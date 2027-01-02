@@ -117,6 +117,11 @@ type Interp struct {
 	MaxSteps int
 	steps    int
 
+	// MaxMemory stops a run after it has made about this many bytes of text
+	// and lists, whether it still uses them or not (0 = no limit).
+	MaxMemory int
+	made      int
+
 	// MaxNesting limits how deep the VM may go through Go code (0 = no
 	// limit): a function called by xs.map(), a layer's method, a field
 	// default. Those use the Go stack, which is small in a browser.
@@ -380,11 +385,7 @@ func (in *Interp) exec(s ast.Stmt, env *Env) (ctrl, Value, error) {
 		}
 
 	case *ast.For:
-		iter, err := in.eval(s.Iter, env)
-		if err != nil {
-			return ctrlNone, nil, err
-		}
-		items, err := iterate(iter, s.Iter.Pos())
+		items, err := in.loopItems(s.Iter, env)
 		if err != nil {
 			return ctrlNone, nil, err
 		}
@@ -772,19 +773,24 @@ func (in *Interp) eval(e ast.Expr, env *Env) (Value, error) {
 	case *ast.NilLit:
 		return Nil{}, nil
 	case *ast.StrLit:
-		var b strings.Builder
-		for _, p := range e.Parts {
-			if p.Expr == nil {
-				b.WriteString(p.Text)
-				continue
+		parts, size := make([]string, len(e.Parts)), 0
+		for i, p := range e.Parts {
+			parts[i] = p.Text
+			if p.Expr != nil {
+				v, err := in.eval(p.Expr, env)
+				if err != nil {
+					return nil, err
+				}
+				parts[i] = Show(v)
 			}
-			v, err := in.eval(p.Expr, env)
-			if err != nil {
+			size += len(parts[i])
+		}
+		if len(parts) > 1 {
+			if err := in.room(e.At, size); err != nil {
 				return nil, err
 			}
-			b.WriteString(Show(v))
 		}
-		return b.String(), nil
+		return strings.Join(parts, ""), nil
 	case *ast.Ident:
 		v, ok := env.Get(e.Name)
 		if !ok {
@@ -982,18 +988,50 @@ func plural(n int) string {
 	return "s"
 }
 
-func (in *Interp) call(e *ast.Call, env *Env) (Value, error) {
-	fn, err := in.eval(e.Fn, env)
+// loopItems returns what a for loop goes over. range() right in the loop makes
+// no list in the VM, so its list doesn't count as memory here.
+func (in *Interp) loopItems(e ast.Expr, env *Env) ([]Value, error) {
+	if call, ok := e.(*ast.Call); ok && len(call.Kwargs) == 0 {
+		if id, ok := call.Fn.(*ast.Ident); ok && id.Name == "range" {
+			fn, args, err := in.callParts(call, env)
+			if err != nil {
+				return nil, err
+			}
+			if b, ok := fn.(*Builtin); ok && b.Name == "range" {
+				return rangeItems(call.At, args)
+			}
+			v, err := in.CallValue(fn, args, call.At)
+			if err != nil {
+				return nil, err
+			}
+			return iterate(v, e.Pos())
+		}
+	}
+	v, err := in.eval(e, env)
 	if err != nil {
 		return nil, err
 	}
-	args := make([]Value, len(e.Args))
+	return iterate(v, e.Pos())
+}
+
+// callParts works out the function of a call and its unnamed arguments.
+func (in *Interp) callParts(e *ast.Call, env *Env) (fn Value, args []Value, err error) {
+	if fn, err = in.eval(e.Fn, env); err != nil {
+		return nil, nil, err
+	}
+	args = make([]Value, len(e.Args))
 	for i, a := range e.Args {
-		v, err := in.eval(a, env)
-		if err != nil {
-			return nil, err
+		if args[i], err = in.eval(a, env); err != nil {
+			return nil, nil, err
 		}
-		args[i] = v
+	}
+	return fn, args, nil
+}
+
+func (in *Interp) call(e *ast.Call, env *Env) (Value, error) {
+	fn, args, err := in.callParts(e, env)
+	if err != nil {
+		return nil, err
 	}
 	if len(e.Kwargs) == 0 {
 		return in.CallValue(fn, args, e.At)
@@ -1066,9 +1104,11 @@ func (in *Interp) CallValue(fn Value, args []Value, at token.Pos) (Value, error)
 	case *Function:
 		return in.callFunction(f, args, at)
 	case *Builtin:
-		return f.Fn(in, at, args)
+		v, err := f.Fn(in, at, args)
+		return in.countResult(v, err, at)
 	case *BoundMethod:
-		return f.Fn(in, at, args)
+		v, err := f.Fn(in, at, args)
+		return in.countResult(v, err, at)
 	case *LayerRef:
 		return &LayerCall{Name: f.Name, Args: append([]Value(nil), args...)}, nil
 	case *StructType:
@@ -1292,16 +1332,26 @@ func (in *Interp) binary(op token.Kind, l, r Value, at token.Pos) (Value, error)
 		}
 	case string:
 		if b, ok := r.(string); ok && op == token.Plus {
+			if err := in.room(at, len(a)+len(b)); err != nil {
+				return nil, err
+			}
 			return a + b, nil
 		}
 		if n, ok := r.(int64); ok && op == token.Star {
 			if n < 0 || n > 10_000_000 {
 				return nil, rtErr(at, "can't repeat a str %d times", n)
 			}
+			if err := in.fitsMany(at, int(n), len(a), 0); err != nil {
+				return nil, err
+			}
+			in.made += int(n) * len(a)
 			return strings.Repeat(a, int(n)), nil
 		}
 	case *List:
 		if b, ok := r.(*List); ok && op == token.Plus {
+			if err := in.room(at, (len(a.Items)+len(b.Items))*itemSize); err != nil {
+				return nil, err
+			}
 			items := make([]Value, 0, len(a.Items)+len(b.Items))
 			items = append(items, a.Items...)
 			items = append(items, b.Items...)

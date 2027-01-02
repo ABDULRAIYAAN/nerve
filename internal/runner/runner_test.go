@@ -1,9 +1,11 @@
 package runner
 
 import (
+	"fmt"
 	"os"
 	"strings"
 	"testing"
+	"unicode/utf8"
 )
 
 func TestRunModes(t *testing.T) {
@@ -31,6 +33,22 @@ func TestSandbox(t *testing.T) {
 	r = Run("while true:\n    pass\n", "run", 1)
 	if r.OK || !strings.Contains(r.Output, "loop that never ends") {
 		t.Errorf("got %q", r.Output)
+	}
+}
+
+func TestMemoryIsLimited(t *testing.T) {
+	r := Run("s = \"abcdefgh\"\nwhile true:\n    s = s + s\n", "run", 1)
+	if r.OK || !strings.Contains(r.Output, "stopped after making 512 MB") {
+		t.Errorf("got %q", r.Output)
+	}
+}
+
+func TestOutputIsLimited(t *testing.T) {
+	for _, mode := range []string{"run", "test"} {
+		r := Run("def f():\n    while true:\n        print(\"hé \" * 10000)\ntest \"t\":\n    f()\nif "+fmt.Sprint(mode == "run")+":\n    f()\n", mode, 1)
+		if r.OK || len(r.Output) > MaxOutput+2000 || !strings.Contains(r.Output, "the rest isn't shown") || !strings.Contains(r.Output, "stopped after") || !utf8.ValidString(r.Output) {
+			t.Errorf("%s: %d bytes, ending in %q", mode, len(r.Output), r.Output[max(0, len(r.Output)-300):])
+		}
 	}
 }
 

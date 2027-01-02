@@ -354,7 +354,11 @@ frames:
 				continue
 			case bytecode.Concat:
 				sp -= int(ins.A)
-				stack[sp] = concat(stack[sp : sp+int(ins.A)])
+				parts := stack[sp : sp+int(ins.A)]
+				if err = in.room(fn.Pos[ip-1], textLen(parts)); err != nil {
+					break
+				}
+				stack[sp] = concat(parts)
 				sp++
 				continue
 
@@ -899,13 +903,17 @@ func hasType(t bytecode.TypeCode, v Value) bool {
 	return ok
 }
 
-func concat(parts []Value) Value {
+func textLen(parts []Value) int {
 	size := 0
 	for _, p := range parts {
 		size += len(p.(string))
 	}
+	return size
+}
+
+func concat(parts []Value) Value {
 	var b strings.Builder
-	b.Grow(size)
+	b.Grow(textLen(parts))
 	for _, p := range parts {
 		b.WriteString(p.(string))
 	}

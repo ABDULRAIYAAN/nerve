@@ -111,6 +111,11 @@ func strMethod(s string, name string) methodFn {
 			if err != nil {
 				return nil, err
 			}
+			if len(b) > len(a) {
+				if err := in.fitsMany(at, strings.Count(s, a), len(b), len(s)); err != nil {
+					return nil, err
+				}
+			}
 			return strings.ReplaceAll(s, a, b), nil
 		}
 	case "slice":
@@ -227,9 +232,13 @@ func listMethod(l *List, name string) methodFn {
 			if err != nil {
 				return nil, err
 			}
-			parts := make([]string, len(l.Items))
+			parts, size := make([]string, len(l.Items)), 0
 			for i, it := range l.Items {
 				parts[i] = Show(it)
+				size += len(parts[i])
+			}
+			if err := in.fitsMany(at, len(parts), len(sep), size); err != nil {
+				return nil, err
 			}
 			return strings.Join(parts, sep), nil
 		}
